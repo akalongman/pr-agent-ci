@@ -1,0 +1,4 @@
+Metadata-Version: 2.1
+Name: pr-agent
+Version: 0.51.0
+Summary: A stand-in for pr-agent that the run and review tests install.
