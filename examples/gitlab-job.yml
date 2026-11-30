@@ -1,0 +1,19 @@
+# The job a project adds to its .gitlab-ci.yml. The project owns when it runs
+# (stage, rules, runner); pr-agent-ci owns what runs. Set REVIEWER_REF to a
+# commit hash taken from pr-agent-ci's default branch. The adoption guide is
+# docs/adoption.md in pr-agent-ci.
+pr_agent_review:
+  stage: review
+  image: python:3.14            # a shell runner ignores this line
+  needs: []
+  allow_failure: true
+  interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    REVIEWER_REF: "<40-character commit hash of pr-agent-ci>"
+    REVIEW_SKIP_PATHS: "openspec/* *.md"
+  script:
+    - bootstrap="$(mktemp)"
+    - curl -fsSL -o "$bootstrap" "https://raw.githubusercontent.com/akalongman/pr-agent-ci/$REVIEWER_REF/bootstrap.sh"
+    - bash "$bootstrap"
