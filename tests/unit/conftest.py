@@ -9,7 +9,9 @@ provide is not found at all.
 A stand-in exits 99 on any call its script does not answer, and the test then
 fails at teardown even when the script under test swallowed that status. A
 test also fails when its stand-in directory or a stand-in in it is missing,
-because PATH would then silently reach past it.
+because PATH would then silently reach past it, and when its call-record
+directory is missing, because a stand-in could then record neither its call
+nor an unexpected one.
 
 GitLab and Anthropic are tests/standin.py, a loopback server the standin
 fixture starts for one test and stops at its teardown. A test fails when that
@@ -178,6 +180,8 @@ class FakeBin:
 
         argv holds the arguments after the command name. env maps each name
         the stand-in was asked to record to its value, or None when unset.
+        Fails the test when the call-record directory is missing; a stand-in
+        never called has no entries.
         """
         self.check()
         if name not in self:
@@ -210,7 +214,11 @@ class FakeBin:
         return calls
 
     def check(self) -> None:
-        """Fails the test when the stand-in directory, a stand-in or the real-tool directory is missing."""
+        """Fails the test when one of the fixture's directories or a stand-in is missing.
+
+        Those are the stand-in directory, each stand-in in it, the real-tool
+        directory and the call-record directory.
+        """
         if not self.dir.is_dir():
             pytest.fail(f"fakebin: the stand-in directory {self.dir} is missing")
         for name in self._recorded_env:
@@ -218,6 +226,8 @@ class FakeBin:
                 pytest.fail(f"fakebin: the stand-in {name} is missing from {self.dir}")
         if not self.realbin.is_dir():
             pytest.fail(f"fakebin: the real-tool directory {self.realbin} is missing")
+        if not self._log_dir.is_dir():
+            pytest.fail(f"fakebin: the call-record directory {self._log_dir} is missing")
 
     def unexpected_calls(self) -> list[str]:
         """The names of the stand-ins that received a call they did not answer, in call order."""
