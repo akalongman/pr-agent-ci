@@ -17,8 +17,15 @@ GitLab and Anthropic are tests/standin.py, a loopback server the standin
 fixture starts for one test and stops at its teardown. A test fails when that
 server is not running at a call of the fixture or at the teardown, and when
 it wrote anything on its stderr, which only a handler that crashed does.
+
+The reviewer key probe always sends to the real Messages endpoint, so no test
+runs keychain/ itself. The keychain_copy fixture copies keychain/ for one
+test and points the copy's probe at the stand-in, with the timeout and the
+retry pause the test gives; the copy differs from the shipped keychain/ in
+those three assignments only.
 """
 
+import ast
 import http.client
 import json
 import os
@@ -339,3 +346,113 @@ def standin(tmp_path):
         server.check()
     finally:
         server.stop()
+
+
+KEYCHAIN_SOURCE = Path(__file__).resolve().parents[2] / "keychain"
+# The keychain_copy defaults suit a stand-in that answers: a timeout as long
+# as the test's own wait for one run (TEST_WAIT_SECONDS in test_probe_key.py),
+# so no delay of either process can turn an answer into a timeout, and no
+# pause before the retry.
+KEYCHAIN_COPY_TIMEOUT_SECONDS = 60.0
+KEYCHAIN_COPY_RETRY_PAUSE_SECONDS = 0
+
+
+def _binds(node: ast.AST, name: str) -> bool:
+    """True when the syntax node binds name: an assignment target, a deletion, an import, a def or a class."""
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
+    if isinstance(node, ast.alias):
+        return (node.asname or node.name.partition(".")[0]) == name
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name == name
+    return False
+
+
+def _replace_constant(text: str, name: str, value, path: Path) -> str:
+    """Returns the Python source text with the module-level assignment of name set to repr(value).
+
+    Exactly one line must start with "<name> = ", else the test fails naming
+    the constant and the number of such lines. That line must also be the
+    file's one binding of name and a module-level assignment on that line
+    alone, so the replaced line is the value the copy runs with. A value of
+    None keeps the line as shipped, after the same checks.
+    """
+    matches = list(re.finditer(rf"^{re.escape(name)} = .*$", text, re.MULTILINE))
+    if len(matches) != 1:
+        pytest.fail(f"keychain_copy: {len(matches)} lines of {path} start with '{name} = ', expected exactly one")
+    match = matches[0]
+    line = text.count("\n", 0, match.start()) + 1
+    tree = ast.parse(text, filename=str(path))
+    bindings = [node.lineno for node in ast.walk(tree) if _binds(node, name)]
+    assignments = [
+        node.lineno for node in tree.body
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and _binds(node.targets[0], name)
+        and node.end_lineno == node.lineno
+    ]
+    if bindings != [line] or assignments != [line]:
+        pytest.fail(f"keychain_copy: line {line} of {path} starts with '{name} = ' but is not the file's "
+                    f"one binding of {name} as a one-line module-level assignment")
+    if value is None:
+        return text
+    return text[:match.start()] + f"{name} = {value!r}" + text[match.end():]
+
+
+def copy_keychain(source: Path, destination: Path, endpoint: str, timeout, retry_pause) -> Path:
+    """Copies the directory source to destination without __pycache__ and sets the probe's constants.
+
+    In the copy's probe_key.py, ENDPOINT becomes endpoint,
+    DEFAULT_TIMEOUT_SECONDS timeout and RETRY_PAUSE_SECONDS retry_pause, each
+    written with repr(); a timeout or a retry_pause of None keeps the shipped
+    line. Each of the three lines is checked by _replace_constant whether it
+    is replaced or kept, and the test fails when one is not found exactly
+    once. Returns destination.
+    """
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns("__pycache__"))
+    probe = destination / "probe_key.py"
+    text = probe.read_text(encoding="utf-8")
+    for name, value in (
+        ("ENDPOINT", endpoint),
+        ("DEFAULT_TIMEOUT_SECONDS", timeout),
+        ("RETRY_PAUSE_SECONDS", retry_pause),
+    ):
+        text = _replace_constant(text, name, value, probe)
+    probe.write_text(text, encoding="utf-8")
+    return destination
+
+
+@pytest.fixture
+def keychain_copy(tmp_path, monkeypatch):
+    """A factory: keychain_copy(standin, timeout=60.0, retry_pause=0) returns the Path of a copy of keychain/.
+
+    Each call copies keychain/, without __pycache__, to
+    <tmp_path>/keychain-copy-<n>/keychain, a directory of its own, and sets
+    in the copy's probe_key.py ENDPOINT to the stand-in's /v1/messages,
+    DEFAULT_TIMEOUT_SECONDS to timeout and RETRY_PAUSE_SECONDS to retry_pause
+    (copy_keychain). The defaults suit a stand-in that answers: a timeout as
+    long as the test's own wait, so a delay cannot turn an answer into a
+    timeout, and no pause before the retry. A test that plans a hang gives a
+    short timeout, since a stand-in hang ends only when the client closes.
+    None keeps the shipped value: retry_pause=None for a test of the shipped
+    pause, timeout=None for the shipped timeout.
+
+    The endpoint is taken from the stand-in object, so a copy can point
+    nowhere else. Each call also deletes from os.environ, until the test
+    ends, every variable whose lowercased name ends in "_proxy", the names
+    urllib reads its proxies from, so an environment a test builds from
+    os.environ sends the copy's request to the stand-in and to no proxy.
+    """
+    copies = 0
+
+    def make(standin, timeout=KEYCHAIN_COPY_TIMEOUT_SECONDS, retry_pause=KEYCHAIN_COPY_RETRY_PAUSE_SECONDS):
+        nonlocal copies
+        if not isinstance(standin, StandIn):
+            pytest.fail("keychain_copy: the first argument must be the standin fixture's stand-in")
+        for name in list(os.environ):
+            if name.lower().endswith("_proxy"):
+                monkeypatch.delenv(name)
+        copies += 1
+        root = tmp_path / f"keychain-copy-{copies}"
+        root.mkdir()
+        return copy_keychain(KEYCHAIN_SOURCE, root / "keychain", standin.url + "/v1/messages", timeout, retry_pause)
+
+    return make

@@ -18,10 +18,10 @@ and prints exactly one line on stdout, the class of the answer:
                                     states, as YYYY-MM-DDTHH:MM:SSZ (never
                                     for credits or billing, which state none)
     inconclusive <reason>           anything else; <reason> is one of
-                                    "key unset", "refused override",
-                                    "redirect refused", "timeout",
-                                    "network error", "model missing",
-                                    "probe error" or "http <status>"
+                                    "key unset", "redirect refused",
+                                    "timeout", "network error",
+                                    "model missing", "probe error" or
+                                    "http <status>"
 
 "model missing" means the API refused the probe's request, most likely for
 its model, so the key's budget is unknown: a 404, whatever the body, or a 400
@@ -50,58 +50,44 @@ on stderr,
 "http <status>"), waits RETRY_PAUSE_SECONDS, sends the request again and
 prints the second attempt's class, whatever it is, so a retry can reveal an
 exhausted or a rejected key. Nothing else is retried: a 2xx, any other 4xx,
-a refused redirect, a refused override, an unset key and a probe error are
-decided at once. An attempt whose body read (a 400's or a 429's, the only
-bodies read) times out or fails on the network after the status line
-counts as the timeout or network error above and is retried, whatever its
-status. A body that a clean close ends early is classed from what arrived
-when it is framed by Content-Length or by the close itself; a chunked one
-raises http.client.IncompleteRead (an HTTPException) instead, so it counts
-as a network error and is retried. A probe therefore sends at most two
-requests, each with the full timeout.
-PR_AGENT_KEY_PROBE_RETRY_PAUSE (test only; empty counts as unset) replaces
-the pause with a non-negative number of seconds.
+a refused redirect, an unset key and a probe error are decided at once. An
+attempt whose body read (a 400's or a 429's, the only bodies read) times out
+or fails on the network after the status line counts as the timeout or
+network error above and is retried, whatever its status. A body that a
+clean close ends early is classed from what arrived when it is framed by
+Content-Length or by the close itself; a chunked one raises
+http.client.IncompleteRead (an HTTPException) instead, so it counts as a
+network error and is retried. A probe therefore sends at most two requests,
+each with the full timeout.
 
-Destination: ENDPOINT. PR_AGENT_KEY_PROBE_URL (the script tests' stand-in)
-replaces it only when it is an http or https URL whose host is 127.0.0.1,
-::1 or localhost and that carries no user information; any other non-empty
-value sends nothing and prints "inconclusive refused override". No redirect
-is followed from any destination, because urllib's redirect handler copies
-the key's header onto the redirected request. An HTTP proxy named in the
-environment is honoured for ENDPOINT (an https request tunnels through it,
-so the proxy never reads the header) and bypassed for a loopback override,
-whose plain http request a proxy would read in full.
+Destination: ENDPOINT. No redirect is followed, because urllib's redirect
+handler copies the key's header onto the redirected request. An HTTP proxy
+named in the environment is honoured (an https request tunnels through it,
+so the proxy never reads the header).
 
-PR_AGENT_KEY_PROBE_TIMEOUT (test only; empty counts as unset) replaces the
-DEFAULT_TIMEOUT_SECONDS timeout, which urllib applies to the connection and
-to each read of an attempt, not to the request as a whole.
+The timeout is DEFAULT_TIMEOUT_SECONDS, which urllib applies to the
+connection and to each read of an attempt, not to the request as a whole.
 
 Stdlib only. Failure posture: every outcome past the argument checks, an
 unexpected error included, prints one class line and exits 0, so the probe
 can never fail the job by itself; an unset or empty variable prints
 "inconclusive key unset" and sends nothing. A usage error (not exactly one
-argument, an argument that is not an environment variable name, a
-PR_AGENT_KEY_PROBE_TIMEOUT that is not a positive number, or a
-PR_AGENT_KEY_PROBE_RETRY_PAUSE that is not a non-negative number) prints one
-line on stderr naming it, sends nothing and exits 1. Neither the argument nor
-either override's value is echoed, since a mistaken call may pass the key
-itself.
+argument, or an argument that is not an environment variable name) prints
+one line on stderr naming it, sends nothing and exits 1. The argument is not
+echoed, since a mistaken call may pass the key itself.
 """
 
 import datetime
 import http.client
 import json
-import math
 import os
 import re
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
 ENDPOINT = "https://api.anthropic.com/v1/messages"
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 # The cheapest current model, so a probe costs one 1-token request. A retired
 # model is expected to answer 404 (a 400 naming it is caught too), which
 # prints "inconclusive model missing": the caller learns nothing of the key's
@@ -163,66 +149,6 @@ class RefuseRedirects(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-def resolve_timeout():
-    """Return the timeout in seconds, or None when the override is not valid."""
-    text = os.environ.get("PR_AGENT_KEY_PROBE_TIMEOUT", "")
-    if not text:
-        return DEFAULT_TIMEOUT_SECONDS
-    try:
-        seconds = float(text)
-    except ValueError:
-        return None
-    return seconds if math.isfinite(seconds) and seconds > 0 else None
-
-
-def resolve_retry_pause():
-    """Return the retry pause in seconds, or None when the override is not valid."""
-    text = os.environ.get("PR_AGENT_KEY_PROBE_RETRY_PAUSE", "")
-    if not text:
-        return RETRY_PAUSE_SECONDS
-    try:
-        seconds = float(text)
-    except ValueError:
-        return None
-    return seconds if math.isfinite(seconds) and seconds >= 0 else None
-
-
-def is_loopback_url(text):
-    """Return True when text is an http or https URL on a loopback host.
-
-    The host is read from the parsed URL, never from a prefix, so
-    http://localhost@example.com/ is not loopback. A URL carrying user
-    information is refused whatever its host, and so is one holding a
-    character outside visible ASCII: urlsplit drops tabs and line breaks that
-    urllib's own parser keeps, so such a URL could be judged on one host and
-    sent to another.
-    """
-    if not all("!" <= char <= "~" for char in text):
-        return False
-    try:
-        parts = urllib.parse.urlsplit(text)
-        # Reading .port raises ValueError for a port that is no number in range.
-        hostname, _ = parts.hostname, parts.port
-    except ValueError:
-        return False
-    return (
-        parts.scheme in ("http", "https")
-        and hostname in LOOPBACK_HOSTS
-        and parts.username is None
-        and parts.password is None
-    )
-
-
-def resolve_destination():
-    """Return (url, use_environment_proxy), or None for a refused override."""
-    override = os.environ.get("PR_AGENT_KEY_PROBE_URL", "")
-    if not override:
-        return ENDPOINT, True
-    if not is_loopback_url(override):
-        return None
-    return override, False
-
-
 def read_capped(response):
     """Return the response body, or None when it exceeds BODY_LIMIT_BYTES."""
     body = b""
@@ -234,17 +160,14 @@ def read_capped(response):
     return None
 
 
-def send_probe(url, key, timeout, use_environment_proxy):
+def send_probe(url, key, timeout):
     """Send the probe request and return (status, body).
 
     The body is read only for a 400 or a 429 (None when it exceeds
     BODY_LIMIT_BYTES) and is b"" otherwise. Network failures and a refused
     redirect propagate as exceptions.
     """
-    handlers = [RefuseRedirects()]
-    if not use_environment_proxy:
-        handlers.append(urllib.request.ProxyHandler({}))
-    opener = urllib.request.build_opener(*handlers)
+    opener = urllib.request.build_opener(RefuseRedirects())
     request = urllib.request.Request(
         url,
         data=json.dumps(
@@ -394,7 +317,7 @@ def classify(status, body):
     return "inconclusive http {}".format(status)
 
 
-def probe_once(url, key, timeout, use_environment_proxy):
+def probe_once(url, key, timeout):
     """Send one probe request and return (class line, retry reason).
 
     The retry reason is set only for the outcomes the retry absorbs: a
@@ -403,7 +326,7 @@ def probe_once(url, key, timeout, use_environment_proxy):
     inconclusive class line ends with. Every other outcome returns None.
     """
     try:
-        status, body = send_probe(url, key, timeout, use_environment_proxy)
+        status, body = send_probe(url, key, timeout)
     except RedirectRefused:
         return "inconclusive redirect refused", None
     except urllib.error.URLError as error:
@@ -423,15 +346,10 @@ def probe_once(url, key, timeout, use_environment_proxy):
 
 def probe(variable_name):
     """Return the class line for the key VARIABLE_NAME holds (module docstring)."""
-    destination = resolve_destination()
-    if destination is None:
-        return "inconclusive refused override"
     key = os.environ.get(variable_name, "")
     if not key:
         return "inconclusive key unset"
-    url, use_environment_proxy = destination
-    timeout = resolve_timeout()
-    line, retry_reason = probe_once(url, key, timeout, use_environment_proxy)
+    line, retry_reason = probe_once(ENDPOINT, key, DEFAULT_TIMEOUT_SECONDS)
     if retry_reason is None:
         return line
     # Written before the pause and flushed, so it is on the probe's own stderr
@@ -444,8 +362,8 @@ def probe(variable_name):
         file=sys.stderr,
         flush=True,
     )
-    time.sleep(resolve_retry_pause())
-    line, _ = probe_once(url, key, timeout, use_environment_proxy)
+    time.sleep(RETRY_PAUSE_SECONDS)
+    line, _ = probe_once(ENDPOINT, key, DEFAULT_TIMEOUT_SECONDS)
     return line
 
 
@@ -456,16 +374,6 @@ def usage_error():
     if not VARIABLE_NAME_RE.fullmatch(sys.argv[1]):
         # Never echoed: a mistaken call may pass the key itself.
         return USAGE + " (the argument is not an environment variable name)"
-    if resolve_timeout() is None:
-        return (
-            "probe_key.py: PR_AGENT_KEY_PROBE_TIMEOUT is not a positive"
-            " number of seconds"
-        )
-    if resolve_retry_pause() is None:
-        return (
-            "probe_key.py: PR_AGENT_KEY_PROBE_RETRY_PAUSE is not a"
-            " non-negative number of seconds"
-        )
     return None
 
 
