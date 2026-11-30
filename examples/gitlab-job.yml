@@ -14,6 +14,5 @@ pr_agent_review:
     REVIEWER_REF: "<40-character commit hash of pr-agent-ci>"
     REVIEW_SKIP_PATHS: "openspec/* *.md"
   script:
-    - bootstrap="$(mktemp)"
-    - curl -fsSL -o "$bootstrap" "https://raw.githubusercontent.com/akalongman/pr-agent-ci/$REVIEWER_REF/bootstrap.sh"
-    - bash "$bootstrap"
+    - bootstrap="$(curl -fsSL "https://raw.githubusercontent.com/akalongman/pr-agent-ci/$REVIEWER_REF/bootstrap.sh")"
+    - bash -c "$bootstrap"
