@@ -10,12 +10,24 @@ A stand-in exits 99 on any call its script does not answer, and the test then
 fails at teardown even when the script under test swallowed that status. A
 test also fails when its stand-in directory or a stand-in in it is missing,
 because PATH would then silently reach past it.
+
+GitLab and Anthropic are tests/standin.py, a loopback server the standin
+fixture starts for one test and stops at its teardown. A test fails when that
+server is not running at a call of the fixture or at the teardown, and when
+it wrote anything on its stderr, which only a handler that crashed does.
 """
 
+import http.client
+import json
 import os
 import re
 import shlex
 import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -222,3 +234,94 @@ def fakebin(tmp_path):
     unexpected = fake.unexpected_calls()
     if unexpected:
         pytest.fail(f"fakebin: stand-ins received calls they did not expect: {', '.join(unexpected)}")
+
+
+STANDIN_SOURCE = Path(__file__).resolve().parents[1] / "standin.py"
+# How long the stand-in may take to report its port, and how long an admin
+# request or the stop at teardown may take.
+STANDIN_START_SECONDS = 5
+STANDIN_ADMIN_SECONDS = 5
+STANDIN_STOP_SECONDS = 5
+
+
+class StandIn:
+    """A running tests/standin.py, the loopback GitLab and Anthropic of one test.
+
+    url is its base address. load(scenario) replaces its scenario and clears
+    its request record; requests() returns that record. The scenario format
+    and the record are the ones tests/standin.py's docstring defines.
+    """
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.root.mkdir()
+        self._scenarios = 0
+        self._stderr_path = root / "stderr"
+        port_file = root / "port"
+        with self._stderr_path.open("wb") as stderr:
+            self._process = subprocess.Popen(
+                [sys.executable, "-I", str(STANDIN_SOURCE), str(port_file)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+            )
+        deadline = time.monotonic() + STANDIN_START_SECONDS
+        while not port_file.exists():
+            if self._process.poll() is not None or time.monotonic() > deadline:
+                self.stop()
+                written = self._stderr_path.read_text(errors="replace")
+                pytest.fail(f"standin: the stand-in did not report its port within {STANDIN_START_SECONDS} s "
+                            f"(exit {self._process.returncode}):\n{written}")
+            time.sleep(0.05)
+        self.url = f"http://127.0.0.1:{port_file.read_text()}"
+        # No proxy from the environment ever sees a request to the stand-in.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def load(self, scenario: dict) -> None:
+        """Loads the scenario and clears the request record and the per-key answer counts."""
+        self._scenarios += 1
+        path = self.root / f"scenario-{self._scenarios}.json"
+        path.write_text(json.dumps(scenario))
+        if self._admin("/_load?file=" + urllib.parse.quote(str(path))) != {"loaded": True}:
+            pytest.fail("standin: the stand-in did not confirm the scenario load")
+
+    def requests(self) -> list[dict]:
+        """The requests recorded since the last load, oldest first."""
+        return self._admin("/_log")
+
+    def check(self) -> None:
+        """Fails the test when the stand-in is not running or wrote anything on its stderr."""
+        if self._process.poll() is not None:
+            pytest.fail(f"standin: the stand-in is not running (exit {self._process.returncode})")
+        self._check_stderr()
+
+    def stop(self) -> None:
+        """Stops the stand-in and waits for its exit, killing it when SIGTERM is not enough."""
+        if self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=STANDIN_STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait()
+
+    def _check_stderr(self) -> None:
+        written = self._stderr_path.read_text(errors="replace")
+        if written:
+            pytest.fail(f"standin: the stand-in wrote on its stderr, so a handler crashed:\n{written}")
+
+    def _admin(self, path: str):
+        self.check()
+        try:
+            with self._opener.open(self.url + path, timeout=STANDIN_ADMIN_SECONDS) as response:
+                return json.load(response)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            pytest.fail(f"standin: the admin request {path} failed: {error!r}")
+
+
+@pytest.fixture
+def standin(tmp_path):
+    server = StandIn(tmp_path / "standin")
+    try:
+        yield server
+        server.check()
+    finally:
+        server.stop()
