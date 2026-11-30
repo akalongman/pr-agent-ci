@@ -29,11 +29,20 @@ nothing since the base is also REVIEW: pr-agent's own unchanged check ends
 that round without a model call.
 
 The base is the reviewed commit when it is a commit hash (7 to 64 lowercase
-hex digits), a commit in the clone and an ancestor of HEAD. Else it is the
-diff base when that is a commit hash and a commit in the clone. Else there is
-none. An empty value, or one that is not a commit hash, reaches no git call.
-So after a rewritten history, a retarget (the reader then prints nothing) or
-a clone that lacks the reviewed commit, the whole merge request diff decides.
+hex digits), a commit in the clone and an ancestor of HEAD, and the diff base
+is a commit hash, a commit in the clone and an ancestor of the reviewed
+commit. Else it is the diff base when that is a commit hash and a commit in
+the clone. Else there is none. An empty value, or one that is not a commit
+hash, reaches no git call. So after a rewritten history, a retarget (the
+reader then prints nothing) or a clone that lacks the reviewed commit, the
+whole merge request diff decides, and without a diff base the round is
+reviewed.
+
+The check of the diff base against the reviewed commit catches a merge of
+the target branch into the source branch. Such a merge moves the diff base
+past the reviewed commit and can keep the source's version of a file the
+target changed: the delta since the reviewed commit then shows no code
+while the merge request's diff does.
 
 The changed paths are those `git diff --no-renames --name-only -z
 <base>..HEAD --` lists. With rename detection off a renamed file is listed
@@ -48,6 +57,7 @@ The script makes these git calls and no others:
 
     git cat-file -e <commit>^{commit}
     git merge-base --is-ancestor <reviewed> HEAD
+    git merge-base --is-ancestor <diff base> <reviewed>
     git diff --no-renames --name-only -z <base>..HEAD --
 
 git's stderr is discarded, and a git that cannot be started counts as a
@@ -109,14 +119,28 @@ def pick_base(reviewed: str, diff_base: str, git: Git) -> str | None:
 
 
 def _choose_base(reviewed, diff_base, git):
-    """Return (base, its description for the reason), or (None, why neither commit is usable)."""
+    """Return (base, its description for the reason), or (None, why there is no base).
+
+    The reviewed commit needs a usable diff base among its ancestors, so a
+    usable reviewed commit without one gives no base at all.
+    """
     why_not_reviewed = _unusable("reviewed commit", reviewed, git, need_ancestor=True)
-    if why_not_reviewed is None:
-        return reviewed, f"the reviewed commit {reviewed}"
     why_not_diff_base = _unusable("diff base", diff_base, git, need_ancestor=False)
-    if why_not_diff_base is None:
-        return diff_base, f"the diff base {diff_base} ({why_not_reviewed})"
-    return None, f"{why_not_reviewed}; {why_not_diff_base}"
+    if why_not_diff_base is not None:
+        if why_not_reviewed is None:
+            return None, (f"{why_not_diff_base}; reviewed commit {reviewed} counts only with the diff base "
+                          "among its ancestors")
+        return None, f"{why_not_reviewed}; {why_not_diff_base}"
+    if why_not_reviewed is None:
+        status = git(["merge-base", "--is-ancestor", diff_base, reviewed])[0]
+        if status == 0:
+            return reviewed, f"the reviewed commit {reviewed}"
+        if status == 1:
+            why_not_reviewed = f"diff base {diff_base} is not an ancestor of reviewed commit {reviewed}"
+        else:
+            why_not_reviewed = (f"diff base {diff_base} could not be checked against reviewed commit "
+                                f"{reviewed} (git exit {status})")
+    return diff_base, f"the diff base {diff_base} ({why_not_reviewed})"
 
 
 def _unusable(role, commit, git, need_ancestor):
