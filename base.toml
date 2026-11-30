@@ -1,0 +1,113 @@
+# Shared pr-agent configuration, given to pr-agent as its external configuration
+# through PR_AGENT_EXTRA_CONFIG_URL. Later layers win: pr-agent's defaults < this
+# file < the project's .pr_agent.toml < the environment.
+# Two keys are deliberately absent: persistent_finding_state keeps upstream's
+# default (on), and git_provider comes from the environment.
+
+[config]
+# The reviewing model. Upstream's default is an OpenAI model; every call made
+# here stays with Anthropic.
+model = "anthropic/claude-opus-5-5"
+# Upstream's default fallback is an OpenAI model, which would send the code to
+# another provider on an Anthropic error. Same provider only: a transient failure
+# of the primary then yields a review from the fallback instead of none.
+fallback_models = ["anthropic/claude-sonnet-5-5"]
+# Read only for a model missing from pr-agent's token map (both models above are
+# in it, at 1000000), then clamped to max_model_tokens, so it never widens the
+# window. It keeps a model missing from the map working instead of failing.
+custom_model_max_tokens = 1000000
+# A whole-request cap, not a prompt cap: the output budget (max_output_tokens) is
+# reserved out of it first, so the prompt window is 288000 - 128000 = 160000.
+# Re-derive the window whenever either key changes.
+max_model_tokens = 288000
+# Budgets for the merge request description and the commit messages, in pr-agent's
+# own token count. Upstream's 500 for each clips a description before the reviewer
+# reaches its decisions. Each is a ceiling, not a target: a longer text is clipped.
+max_description_tokens = 4000
+max_commits_tokens = 2000
+# Claude 5 models take adaptive thinking only. reasoning_effort sets its depth, sent
+# as the request's output_config effort (pr-agent's own default is "medium"). Check
+# that it is live in the log: "Using adaptive thinking for model ...".
+enable_claude_adaptive_thinking = true
+reasoning_effort = "xhigh"
+# A call's whole output budget: under adaptive thinking it covers the thinking as
+# well as the visible review. Smaller budgets ran out while thinking at xhigh and
+# returned nothing; 128000 is the models' output ceiling.
+max_output_tokens = 128000
+# Seconds per model call attempt (upstream default 120), sized for xhigh adaptive
+# thinking: a call without thinking over a large prompt already reached 120.
+ai_timeout = 600
+# Fingerprint each inline comment and embed the fingerprint as a marker, so a later
+# round does not post again a suggestion already on the merge request.
+persistent_inline_comments = true
+# A command re-raises an internal error instead of swallowing it, so a failed
+# review, a partial result included, exits non-zero and fails the job.
+propagate_command_errors = true
+# Skip a command-line review when the merge request is unchanged since the last
+# successful one. pr-agent writes its reviewed-commit record only with this on,
+# and the job's own skip check reads that record.
+skip_unchanged_diff = true
+# Append the effective configuration to the published review, so a reader sees
+# which settings produced it. Keys named like key, token, secret or private are
+# never shown.
+output_relevant_configurations = true
+# Keep the instruction text, given as extra_instructions, out of that dump. The dump
+# comes before the run details and pr-agent cuts a GitLab comment at 65000
+# characters, so a dump holding the text would push the run details out.
+skip_keys = ["extra_instructions"]
+# Append a run-details section (model, tokens, time, AI calls) with the estimated
+# API cost, so the spend of each review shows where the review is read.
+output_run_details = true
+output_run_cost = true
+# Upstream's default adds AGENTS.md from the default branch to the prompt. The
+# curated instructions travel as extra_instructions only, so a project's raw agent
+# files stay out of the prompt.
+repo_context_files = []
+# Upstream skips a merge request titled "[Auto] ..." and exits zero having reviewed
+# nothing; the empty list turns the title rule off. The other five ignore lists
+# are empty upstream, which a drift test checks.
+ignore_pr_title = []
+
+[pr_reviewer]
+# The cap on findings one review reports (upstream default 6).
+num_max_findings = 8
+# The review states whether the change adds or updates relevant tests. On upstream
+# as well; set here so it holds whatever a later release defaults to.
+require_tests_review = true
+# The review names security concerns in the change, such as exposed secrets or
+# injection. On upstream as well; set here so it holds whatever a later release
+# defaults to.
+require_security_review = true
+# Up to three failure scenarios grounded in the changed code, each with what would
+# catch it (off upstream). They guide the review and are not findings.
+require_failure_modes = true
+# Silence the separate note announcing that the persistent review was updated; the
+# review comment itself is enough.
+final_update_message = false
+
+[pr_code_suggestions]
+# A finding with a fix is posted as a committable suggestion, so inline findings
+# keep their apply button.
+committable_code_suggestions = true
+
+[gitlab]
+# Post the review summary as a resolvable discussion instead of a plain note, so a
+# reviewer can mark a round as handled.
+publish_review_as_thread = true
+# Queue each suggestion as a draft note and publish them in one batch, so a run
+# sends one notification instead of one per suggestion.
+publish_code_suggestions_as_review = true
+# Resolve the bot's own inline threads that a later push left on an outdated diff,
+# before the duplicate check, freeing their fingerprints so a finding still valid
+# against the new diff can be raised again.
+resolve_outdated_inline_threads = true
+# Resolve the bot's own unanswered inline threads whose flagged line a later push
+# removed or replaced, freeing their fingerprints. Content-based: a thread on a
+# line nobody touched stays open.
+auto_resolve_fixed_inline_threads = true
+
+[litellm]
+# Anthropic prompt caching through LiteLLM: marking the system message lets a later
+# call that sends the same system prompt read it from the cache instead of paying
+# for it in full.
+cache_control_injection_points = [{ location = "message", role = "system" }]
