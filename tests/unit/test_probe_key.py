@@ -40,9 +40,22 @@ UNPLANNED_KEY = "test-unplanned-anthropic-key-3e7b10"
 LINE_BREAK_KEY_FIRST_LINE = "test-line-break-anthropic-key-8a4f21"
 LINE_BREAK_KEY = LINE_BREAK_KEY_FIRST_LINE + "\nX-Injected: 1"
 PROBE_MODEL = "claude-haiku-5-5"
-# Short enough to keep a hanging answer's case quick, below the stand-in's
-# HANG_SECONDS of 5.
-PROBE_TIMEOUT = "2"
+# How long a test waits for one probe run, or for one answer it asks the
+# stand-in for directly, before it fails.
+TEST_WAIT_SECONDS = 60
+# The probe's timeout (PR_AGENT_KEY_PROBE_TIMEOUT) decides a case only where
+# a hang must end in it. A hang never ends from the stand-in's side, so in
+# a case whose every attempt hangs the timeout can only fire, and its length
+# sets nothing but the duration. Every other case runs with a timeout as
+# long as the test's own wait, so no delay of either process can turn an
+# answer into a timeout: a delay that long fails the test on its own wait
+# instead. The one case in between, a hang and then a 200, needs the
+# stand-in to answer the second attempt within the same timeout that ended
+# the first, so it runs with 10 s, against the 3.4 s of CLOCK_MONOTONIC for
+# which a suspend of the machine once froze both processes.
+ANSWER_TIMEOUT = str(TEST_WAIT_SECONDS)
+HANG_TIMEOUT = "1"
+HANG_THEN_ANSWER_TIMEOUT = "10"
 DEFAULT_RETRY_PAUSE_SECONDS = 5
 
 # The provider texts the planned answers carry. No output may contain one.
@@ -142,7 +155,7 @@ def run_probe(standin, argv=(KEY_VARIABLE,), **env):
     """Runs the probe with the arguments argv and the test environment.
 
     The environment holds the key in KEY_VARIABLE and the three overrides
-    (the stand-in's URL, PROBE_TIMEOUT, no retry pause) and nothing else; env
+    (the stand-in's URL, ANSWER_TIMEOUT, no retry pause) and nothing else; env
     changes it, None unsetting a variable. Every run is checked for leaks: no
     stdout, no stderr and no stand-in record may contain a secret text, and a
     run that exits 0 prints one line matching CLASS_RE.
@@ -150,7 +163,7 @@ def run_probe(standin, argv=(KEY_VARIABLE,), **env):
     environment = {
         KEY_VARIABLE: KEY,
         "PR_AGENT_KEY_PROBE_URL": standin.url + "/v1/messages",
-        "PR_AGENT_KEY_PROBE_TIMEOUT": PROBE_TIMEOUT,
+        "PR_AGENT_KEY_PROBE_TIMEOUT": ANSWER_TIMEOUT,
         "PR_AGENT_KEY_PROBE_RETRY_PAUSE": "0",
     }
     for name, value in env.items():
@@ -160,7 +173,7 @@ def run_probe(standin, argv=(KEY_VARIABLE,), **env):
             environment[name] = value
     result = subprocess.run(
         [sys.executable, "-I", str(PROBE), *argv],
-        env=environment, capture_output=True, text=True, timeout=60,
+        env=environment, capture_output=True, text=True, timeout=TEST_WAIT_SECONDS,
     )
     record = json.dumps(standin.requests())
     for secret in SECRET_TEXTS:
@@ -199,7 +212,7 @@ def post_messages(standin, body: dict, headers: dict):
         headers={"content-type": "application/json", **headers},
     )
     try:
-        with opener.open(request, timeout=5) as response:
+        with opener.open(request, timeout=TEST_WAIT_SECONDS) as response:
             return response.status, response.read().decode()
     except urllib.error.HTTPError as error:
         try:
@@ -254,40 +267,42 @@ def test_prints_the_class_of_a_decided_answer_after_one_request(standin, case):
     assert sent(standin) == [PROBE_REQUEST]
 
 
-# Answers the probe retries once. The third planned answer would print
-# another class, so a third request could not go unseen.
+# Answers the probe retries once, each with the probe timeout it runs with.
+# The third planned answer would print another class, so a third request
+# could not go unseen.
 RETRIED_TWICE = {
-    "500": (SERVER_ERROR, "http 500"),
-    "529": (OVERLOADED, "http 529"),
-    "429 that is not the tier cap": (RATE_LIMIT, "http 429"),
-    "hang": (HANG, "timeout"),
-    "drop": (DROP, "network error"),
+    "500": (SERVER_ERROR, "http 500", ANSWER_TIMEOUT),
+    "529": (OVERLOADED, "http 529", ANSWER_TIMEOUT),
+    "429 that is not the tier cap": (RATE_LIMIT, "http 429", ANSWER_TIMEOUT),
+    "hang": (HANG, "timeout", HANG_TIMEOUT),
+    "drop": (DROP, "network error", ANSWER_TIMEOUT),
 }
 
 
 @pytest.mark.parametrize("case", RETRIED_TWICE)
 def test_retries_a_transient_answer_once_and_prints_the_second(standin, case):
-    answer, reason = RETRIED_TWICE[case]
+    answer, reason, timeout = RETRIED_TWICE[case]
     plan(standin, answer, answer, OK)
-    assert_class(run_probe(standin), f"inconclusive {reason}", retry_line(reason))
+    result = run_probe(standin, PR_AGENT_KEY_PROBE_TIMEOUT=timeout)
+    assert_class(result, f"inconclusive {reason}", retry_line(reason))
     assert sent(standin) == [PROBE_REQUEST, PROBE_REQUEST]
 
 
 RETRIED_THEN_200 = {
-    "500": (SERVER_ERROR, "http 500"),
-    "529": (OVERLOADED, "http 529"),
-    "504": (GATEWAY_TIMEOUT, "http 504"),
-    "429 that is not the tier cap": (RATE_LIMIT, "http 429"),
-    "hang": (HANG, "timeout"),
-    "drop": (DROP, "network error"),
+    "500": (SERVER_ERROR, "http 500", ANSWER_TIMEOUT),
+    "529": (OVERLOADED, "http 529", ANSWER_TIMEOUT),
+    "504": (GATEWAY_TIMEOUT, "http 504", ANSWER_TIMEOUT),
+    "429 that is not the tier cap": (RATE_LIMIT, "http 429", ANSWER_TIMEOUT),
+    "hang": (HANG, "timeout", HANG_THEN_ANSWER_TIMEOUT),
+    "drop": (DROP, "network error", ANSWER_TIMEOUT),
 }
 
 
 @pytest.mark.parametrize("case", RETRIED_THEN_200)
 def test_a_transient_answer_followed_by_200_is_usable(standin, case):
-    answer, reason = RETRIED_THEN_200[case]
+    answer, reason, timeout = RETRIED_THEN_200[case]
     plan(standin, answer, OK)
-    assert_class(run_probe(standin), "usable", retry_line(reason))
+    assert_class(run_probe(standin, PR_AGENT_KEY_PROBE_TIMEOUT=timeout), "usable", retry_line(reason))
     assert sent(standin) == [PROBE_REQUEST, PROBE_REQUEST]
 
 

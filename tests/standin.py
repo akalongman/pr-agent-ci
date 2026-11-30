@@ -6,6 +6,12 @@ It binds a free loopback port and writes the number to <port file>, which
 appears only once it is complete. Two admin paths are never recorded: GET
 /_load?file=<scenario.json> loads a scenario and clears the request record
 and the per-key answer counts (below), and GET /_log returns the record.
+GET /_log answers only once every connection accepted so far has had its
+request recorded or has ended, so a client that gave up before its request
+was read (on a hang, below) is still in the record, however the stand-in's
+threads were scheduled. Connections are accepted in the order they were
+established, so every request a script sent before the case reads the
+record is in it.
 Every other request is recorded before it is answered, so a case can assert
 on what a script sent, or that it sent nothing at all:
 - POST /v1/messages, the reviewer-key probe's request, as {method, path,
@@ -75,11 +81,14 @@ UNEXPECTED_PROBE_REQUEST. Such a request is still recorded and still
 advances its key's count. An answer object is {"status": <int>, "body":
 <value>, "hang": <bool>, "drop": <bool>, "redirect_to": <path>}, every field
 optional, applied in this order:
-- hang true: the answer waits HANG_SECONDS in its own thread, longer than
-  the PR_AGENT_KEY_PROBE_TIMEOUT of 2 seconds the tests set, then closes the
-  connection without a response. The wait never delays the process's exit
-  on SIGTERM: Python leaves SIGTERM at its default action and the handler
-  threads are daemons.
+- hang true: the answer writes nothing and never closes the connection
+  first: it waits, in its own thread, until the client closes or resets its
+  end. A client can therefore end such an attempt only with its own
+  timeout, whatever the order in which the two processes run. With a
+  timer of the stand-in's own instead, a client held up past both timers
+  (by a suspend of the machine, for example) would see whichever ran first.
+  The wait never delays the process's exit on SIGTERM: Python leaves
+  SIGTERM at its default action and the handler threads are daemons.
 - drop true: closes the connection at once without writing a byte, after
   the request body has been read, so the client gets an orderly close and
   no reset. urllib raises it as http.client.RemoteDisconnected, which is an
@@ -107,9 +116,6 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# Beyond the tests' 2-second probe timeout, yet bounded, so a hanging
-# answer's thread always ends.
-HANG_SECONDS = 5
 UNSET_FINGERPRINT = "unset"
 # A literal copy of keychain/probe_key.py's PROBE_MODEL, so a probe whose
 # model changed while this copy did not reads every answer as a 400.
@@ -125,11 +131,16 @@ STATE = {
     "log": [],
     # POST /v1/messages requests per x-api-key value since the last /_load.
     "answer_counts": {},
+    # Connections accepted whose request is not recorded yet and that have
+    # not ended (StandInServer.process_request, Handler.settle).
+    "unrecorded": 0,
 }
 # Held while /_load replaces the scenario, the record and the answer counts,
-# while a probe request is recorded and its answer object chosen, and while
-# a GitLab request is recorded.
+# while a probe request is recorded and its answer object chosen, while a
+# GitLab request is recorded, and while "unrecorded" changes.
 STATE_LOCK = threading.Lock()
+# Notified whenever "unrecorded" goes down, for GET /_log.
+STATE_CHANGED = threading.Condition(STATE_LOCK)
 
 
 def page_of(items, query):
@@ -198,8 +209,27 @@ def notes_path(scenario):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # True once this connection no longer counts in STATE["unrecorded"].
+    settled = False
+
     def log_message(self, *args):
         pass
+
+    def settle(self):
+        """Take this connection out of STATE["unrecorded"]. The caller holds STATE_LOCK."""
+        if not self.settled:
+            self.settled = True
+            STATE["unrecorded"] -= 1
+            STATE_CHANGED.notify_all()
+
+    def handle(self):
+        try:
+            super().handle()
+        finally:
+            # A connection that ends without a recorded request, a hang's
+            # included, never holds GET /_log back.
+            with STATE_LOCK:
+                self.settle()
 
     def send_json(self, status, payload):
         body = json.dumps(payload).encode()
@@ -240,7 +270,12 @@ class Handler(BaseHTTPRequestHandler):
         if entry is None:
             return self.send_json(401, AUTHENTICATION_ERROR)
         if entry.get("hang"):
-            time.sleep(HANG_SECONDS)
+            # Read until the client closes or resets its end; never answer.
+            try:
+                while self.rfile.read1(65536):
+                    pass
+            except ConnectionError:
+                pass
             self.close_connection = True
             return None
         if entry.get("drop"):
@@ -295,12 +330,17 @@ class Handler(BaseHTTPRequestHandler):
             with open(query["file"][0], encoding="utf-8") as scenario_file:
                 scenario = json.load(scenario_file)
             with STATE_LOCK:
+                self.settle()
                 STATE["scenario"] = scenario
                 STATE["log"] = []
                 STATE["answer_counts"] = {}
             return self.send_json(200, {"loaded": True})
         if parsed.path == "/_log":
-            return self.send_json(200, STATE["log"])
+            with STATE_CHANGED:
+                self.settle()
+                STATE_CHANGED.wait_for(lambda: STATE["unrecorded"] == 0)
+                log = list(STATE["log"])
+            return self.send_json(200, log)
 
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw_body = self.rfile.read(length) if length else b""
@@ -314,6 +354,7 @@ class Handler(BaseHTTPRequestHandler):
             }
             with STATE_LOCK:
                 STATE["log"].append(record)
+                self.settle()
                 entry = next_answer(api_key)
             if not is_probe_request(self.headers, raw_body):
                 return self.send_text(400, UNEXPECTED_PROBE_REQUEST)
@@ -325,6 +366,7 @@ class Handler(BaseHTTPRequestHandler):
             record["key_sha256"] = key_fingerprint(api_key)
         with STATE_LOCK:
             STATE["log"].append(record)
+            self.settle()
             scenario = STATE["scenario"]
         return self.answer_gitlab(method, parsed, query, scenario)
 
@@ -338,7 +380,16 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_any("PUT")
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class StandInServer(ThreadingHTTPServer):
+    def process_request(self, request, client_address):
+        # The serving thread accepts connections one at a time, in the order
+        # they were established, and counts each before its handler starts.
+        with STATE_LOCK:
+            STATE["unrecorded"] += 1
+        super().process_request(request, client_address)
+
+
+server = StandInServer(("127.0.0.1", 0), Handler)
 # Written whole, then renamed into place, so a reader polling for the file
 # never sees a partial port number.
 with open(sys.argv[1] + ".partial", "w", encoding="utf-8") as port_file:

@@ -237,10 +237,14 @@ def fakebin(tmp_path):
 
 
 STANDIN_SOURCE = Path(__file__).resolve().parents[1] / "standin.py"
-# How long the stand-in may take to report its port, and how long an admin
-# request or the stop at teardown may take.
-STANDIN_START_SECONDS = 5
-STANDIN_ADMIN_SECONDS = 5
+# How long the stand-in may take to report its port and to answer an admin
+# request before the test fails. Both are long, so a delay of the stand-in's
+# process (a suspend of the machine froze every process for 3.4 s of
+# CLOCK_MONOTONIC once) cannot fail a test; a stand-in that died is caught
+# at once by its exit status instead. The stop at teardown waits
+# STANDIN_STOP_SECONDS for SIGTERM before it kills.
+STANDIN_START_SECONDS = 60
+STANDIN_ADMIN_SECONDS = 60
 STANDIN_STOP_SECONDS = 5
 
 
