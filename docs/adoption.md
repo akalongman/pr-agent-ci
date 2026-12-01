@@ -316,8 +316,8 @@ The key is chosen like this:
 
 Either way, a key that does not work makes pr-agent post its own failure
 notice on the merge request, and the job fails. In the trial a rejected
-primary key ran this way, and the next good round removed the notice
-(row 4).
+primary key ran this way, and after the next good round the notice was
+gone (row 4).
 
 pr-agent sees only the chosen key: the others are removed from its
 environment. The log names roles and classes, never a value, as in the
@@ -338,11 +338,12 @@ exhausted primary key. A skipped round probes nothing.
   fix (row 1). The review's summary is a resolvable thread as well.
 - **To dismiss a finding, resolve its thread.** A resolved finding is not
   raised again (row 3). A reply alone is not enough: if the thread stays
-  open, the next round publishes the finding again in its earlier wording,
-  though into the existing thread, not a second one (row "3, open"). The
-  summary lists a finding whose thread a person resolved under "Resolved
-  findings" with the words "addressed by the pushes since then", the same
-  words it uses for a fixed one.
+  open, the next round publishes the finding again in its earlier wording
+  and repeats it in the review's failure modes, while deduplication keeps
+  the existing open thread, so no second thread and no new note appear
+  (row "3, open"). The summary lists a finding whose thread a person
+  resolved under "Resolved findings" with the words "addressed by the
+  pushes since then", the same words it uses for a fixed one.
 - **A fixed finding's thread can stay open.** When a push fixes a finding
   and the round that reviews it raises no new finding, the thread of the
   fixed finding stays unresolved, although `base.toml` turns on
@@ -357,9 +358,10 @@ exhausted primary key. A skipped round probes nothing.
   above, and the merge request's author, resolve a thread
   ([resolve a thread](https://docs.gitlab.com/user/discussions/#resolve-a-thread)).
 - **A failed review** leaves one failure notice on the merge request, which
-  pr-agent removes after the next successful review (row 4). A failed round
-  records no reviewed commit, so the next round compares against the last
-  clean one.
+  pr-agent removes after the next successful review (design, section 5.7);
+  in the trial the notice was gone after the next good round (row 4). A
+  failed round records no reviewed commit, so the next round compares
+  against the last clean one.
 
 ## The docs-only skip
 
@@ -412,10 +414,12 @@ decide_skip.py: REVIEW: merge commit <hash> is in the history since the reviewed
 
 This is deliberate: such a merge can keep the source branch's version of a
 file the target changed, and then the paths changed since the last review
-show no code while the merge request's diff does. The trial saw the guard
-review such a round (row "2, merge"). The skip returns once a clean review
-has recorded a commit after the merge, since the merge then no longer lies
-between the base and `HEAD`.
+show no code while the merge request's diff does. In the trial the guard
+reviewed a round after a docs-only side commit was merged into the branch
+with a merge commit, although every changed path was Markdown
+(row "2, merge"). The skip returns once a clean review has recorded a
+commit after the merge, since the merge then no longer lies between the
+base and `HEAD`.
 
 ### Clone depth
 
@@ -438,43 +442,93 @@ The skip and pr-agent's own unchanged check can each end a round without a
 review; the job log says which. To review anyway:
 
 1. **When the skip ends the round** (the log says `decide_skip.py: SKIP`),
-   give `REVIEW_SKIP_PATHS` no pattern for one run. A project CI/CD
-   variable of that name takes precedence over the job's own value
-   ([variable precedence](https://docs.gitlab.com/ci/variables/#cicd-variable-precedence)),
-   so a Maintainer can set it to an empty value, run a new pipeline from the
-   merge request's Pipelines tab
+   give `REVIEW_SKIP_PATHS` the value `/` for one run. That is a pattern
+   no path matches: a pattern must match a whole path as git lists it from
+   the repository root (see "How a round is decided"), and no such path is
+   `/`. A Maintainer sets it without a commit, as a project CI/CD variable
+   ([for a project](https://docs.gitlab.com/ci/variables/#for-a-project):
+   "You must be a project member with the Maintainer role"):
+
+   - **Key** `REVIEW_SKIP_PATHS` and **Value** `/`, with Type and
+     Environments left at their defaults (Variable, All).
+   - **Protect variable** left unselected. A protected variable "is only
+     available in pipelines that run on protected branches or protected
+     tags" ([for a project](https://docs.gitlab.com/ci/variables/#for-a-project)),
+     and reaches a merge request pipeline only under further conditions
+     ([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
+   - **Visibility** set to Visible. Since GitLab 18.3 a new variable is
+     Masked by default
+     ([for a project](https://docs.gitlab.com/ci/variables/#for-a-project)),
+     and the value of a masked variable must "Be 8 characters or longer"
+     ([mask a CI/CD variable](https://docs.gitlab.com/ci/variables/#mask-a-cicd-variable)).
+
+   The project variable replaces the job's own value: "a project variable
+   outranks both values set in the .gitlab-ci.yml file"
+   ([variable precedence](https://docs.gitlab.com/ci/variables/#cicd-variable-precedence)).
+   Then start a new merge request pipeline, which GitLab runs when you "Go
+   to the Pipelines tab in a merge request and select Run pipeline"
    ([merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/)),
    and delete the variable afterwards. While it exists, no merge request
-   pipeline of the project skips anything. The job log shows
-   `run.sh: no skip paths; the round is reviewed` when the empty value took
-   effect; a `decide_skip.py` line instead means it did not reach the job.
+   pipeline of the project skips anything. The new job's log shows that the
+   value took effect with a line of this form, naming the first changed
+   path and the same base as the `SKIP` line before it:
+
+   ```
+   decide_skip.py: REVIEW: docs/cart.md changed since the reviewed commit <hash> and matches no REVIEW_SKIP_PATHS pattern
+   ```
+
+   A `decide_skip.py: SKIP` line instead means the variable did not reach
+   the job. The `SKIP` line itself ends with the hint "to force a review,
+   empty REVIEW_SKIP_PATHS for one run and delete the reviewer's hidden
+   record note on the merge request". The value `/` does the first half:
+   with it, as with an empty value, no pattern can match, and it does not
+   depend on GitLab saving a variable with an empty value, which GitLab's
+   CI/CD variables page does not address. The second half is step 2,
+   needed only when pr-agent's unchanged check then ends the round.
 2. **When pr-agent's unchanged check ends the round** (the merge request is
    unchanged since its last clean review), delete the reviewer's record
    note, which is what that check reads. Its body holds
    `<!-- pr-agent:unchanged-diff -->`, and it is written by the reviewer
-   account. With GitLab's notes API
+   account (row 2), whose token may delete it. GitLab's API documentation
+   names no role for the delete route; GitLab's source does, here at
+   release v19.5.1 in GitLab's GitHub mirror. The route checks the note's
+   `delete_note` permission, `authorize! :delete_note, note`
+   ([notes_helpers.rb](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/lib/api/helpers/notes_helpers.rb)),
+   and the note policy grants it to the note's author (`rule { is_author }`
+   enables `:delete_note`) and withdraws it on a note that is not editable
+   (`rule { ~editable }` prevents it)
+   ([note_policy.rb](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/app/policies/note_policy.rb)),
+   which is a system note (`editable?` is `!system?`,
+   [note.rb](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/app/models/note.rb)).
+   "The system attribute is true for system notes"
+   ([comments and system notes](https://docs.gitlab.com/api/notes/#comments-and-system-notes)),
+   so the listing below prints `system` beside the author: delete only a
+   record note whose author is the reviewer account and whose `system` is
+   `false`. With GitLab's notes API
    ([list](https://docs.gitlab.com/api/notes/#list-all-merge-request-notes),
    [delete](https://docs.gitlab.com/api/notes/#delete-a-merge-request-note)),
    in bash, with the reviewer account's token in `GITLAB_TOKEN`:
 
    ```bash
    notes="https://gitlab.example.com/api/v4/projects/<project id>/merge_requests/<iid>/notes"
-   # List the record notes: id, author and date. The API returns at most 100
-   # notes a page; raise page= until a page comes back shorter.
+   # List the record notes: id, author, system flag and date. The API returns
+   # at most 100 notes a page; raise page= until a page comes back shorter.
    printf 'PRIVATE-TOKEN: %s\n' "$GITLAB_TOKEN" |
        curl -fsS -H @- "$notes?per_page=100&page=1" |
        jq '.[] | select(.body | contains("<!-- pr-agent:unchanged-diff -->"))
-           | {id, author: .author.username, created_at}'
+           | {id, author: .author.username, system, created_at}'
    # Delete the one written by the reviewer account.
    printf 'PRIVATE-TOKEN: %s\n' "$GITLAB_TOKEN" |
        curl -fsS -X DELETE -H @- "$notes/<note id>"
    ```
 
    The token goes to curl on its standard input (`-H @-`), never in its
-   arguments. Then run a new pipeline for the merge request. Without a
-   record the skip falls back to the merge request's diff base as well, so
-   a merge request with code anywhere in its diff is not skipped, while a
-   docs-only one then needs step 1 too.
+   arguments. This recipe has not been run in a trial yet; if GitLab
+   refuses the request, `-f` makes curl fail with error code 22 instead of
+   printing the answer. Then run a new pipeline for the merge request.
+   Without a record the skip falls back to the merge request's diff base
+   as well, so a merge request with code anywhere in its diff is not
+   skipped, while a docs-only one then needs step 1 too.
 
 ## What the pin protects
 
@@ -519,10 +573,11 @@ target branches are protected and the project allows it
   The job passes its environment on to pr-agent, minus the reviewer keys not
   chosen, and pr-agent reads a variable named `SECTION__KEY` as the setting
   `key` of section `section`, over `base.toml` and the project's file: in
-  the trial, `PR_REVIEWER__NUM_MAX_FINDINGS=5` changed the number of
-  findings (row 5). `PR_AGENT_CONFIG_BRANCH` makes pr-agent read
-  `.pr_agent.toml` from the branch it names instead of the default branch;
-  the trial used it on its own branch only. A permanent job never sets it,
+  the trial, exporting `PR_REVIEWER__NUM_MAX_FINDINGS=5` turned the
+  setting `num_max_findings` in the review comment's configuration dump
+  from 7, the project file's value, to 5 (row 5). `PR_AGENT_CONFIG_BRANCH`
+  makes pr-agent read `.pr_agent.toml` from the branch it names instead of
+  the default branch; the trial used it on its own branch only. A permanent job never sets it,
   since it moves the trust from the default branch to the named one.
 - **Debug logging prints the secrets.** GitLab calls debug logging
   (`CI_DEBUG_TRACE`) "a serious security risk": its output "contains the

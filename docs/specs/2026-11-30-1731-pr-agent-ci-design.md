@@ -418,7 +418,7 @@ behaviour differs in the way described. "Kept" means our code survives.
 |---|---|---|
 | `/review` then `/improve` | `/review` once, findings inline with a suggested fix | Changed |
 | Continuity digest built from merge request discussions: an author's reply to a finding is enough to stop it returning | pr-agent's persisted finding state. A finding stays dismissed only once a person has resolved its thread. A reply that leaves the thread open does not dismiss it: the finding is repeated in its earlier wording | Changed (accepted by the owner on 2026-11-30, to be confirmed in the trial). Confirmed in the trial, row "3, open" |
-| A fixed finding's thread is cleaned up on every round | Not on a round without new findings: the thread of a finding fixed in such a round stays open until a person resolves it (trial row "3, fixed") | Changed, measured in the trial |
+| A fixed finding's thread is cleaned up on every round | Not on a round without new findings: the thread of a finding fixed in such a round stays open after that round (trial row "3, fixed") | Changed, measured in the trial |
 | Hidden last-reviewed marker note | pr-agent's own record note | Replaced |
 | Docs-only skip | Same rule, base read from pr-agent's record | Kept |
 | Key probe and overflow | Same | Kept |
