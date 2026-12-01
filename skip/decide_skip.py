@@ -41,18 +41,22 @@ a commit hash, reaches no git call. So after a rewritten history, a retarget
 the whole merge request diff decides, and without a usable diff base the
 round is reviewed.
 
-The check of the diff base against the reviewed commit catches a merge of
-the target branch into the source branch. Such a merge moves the diff base
-past the reviewed commit and can keep the source's version of a file the
-target changed: the delta since the reviewed commit then shows no code
-while the merge request's diff does.
+The check of the diff base against the reviewed commit is for a merge of
+the target branch into the source branch, should GitLab move the diff base
+past the reviewed commit after it. Whether it does is unchecked: the trial
+on a real merge request (docs/trials/2026-12-01-1559-tsmulms.md, row
+"2, merge") could not make such a merge, since its target branch never
+moved. Such a merge can keep the source's version of a file the target
+changed: the delta since the reviewed commit then shows no code while the
+merge request's diff does.
 
 A merge commit between the chosen base and HEAD means the round is
 reviewed, whichever base was chosen. This guard does not depend on what
 GitLab reports as the diff base: whether GitLab moves the diff base after
 such a merge, and whether the pipeline sees the moved value, is unchecked,
-while git's own history answers without either. The guard runs before the
-diff, and a rev-list call that fails means review as well.
+while git's own history answers without either. The trial saw this guard
+review a round live (job 49507). The guard runs before the diff, and a
+rev-list call that fails means review as well.
 
 The changed paths are those `git diff --no-renames --name-only -z
 <base>..HEAD --` lists. With rename detection off a renamed file is listed

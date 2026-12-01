@@ -92,7 +92,8 @@ ENDPOINT = "https://api.anthropic.com/v1/messages"
 # model is expected to answer 404 (a 400 naming it is caught too), which
 # prints "inconclusive model missing": the caller learns nothing of the key's
 # budget, and every round runs without a budget check until this constant
-# names a current model, so the README's bump checklist names this constant.
+# names a current model, so the upgrade checklist (docs/upgrade.md) names
+# this constant.
 PROBE_MODEL = "claude-haiku-5-5"
 ANTHROPIC_VERSION = "2023-06-01"
 DEFAULT_TIMEOUT_SECONDS = 20.0
@@ -121,8 +122,8 @@ USAGE = "usage: probe_key.py <VARIABLE_NAME>"
 #     type a rate limit carries too) told apart by error.details.error_code
 #     TIER_CAP_ERROR_CODE, its message stating the instant.
 # A reworded message falls through to inconclusive, which keeps the primary
-# key and lets the round fail as before, visibly; the README's bump checklist
-# names these literals beside PROBE_MODEL.
+# key and lets the round fail as before, visibly; the upgrade checklist
+# (docs/upgrade.md) names these literals beside PROBE_MODEL.
 ORGANIZATION_LIMIT_PREFIX = "You have reached your specified API usage limits"
 WORKSPACE_LIMIT_PREFIX = "You have reached your specified workspace API usage limits"
 CREDIT_BALANCE_FRAGMENT = "credit balance is too low"

@@ -61,7 +61,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check --require-hashes \
             --only-binary :all: -r requirements.txt -r requirements-test.txt
       # pr-agent reads every environment variable into its settings, so the
-      # tests see only PATH and HOME, as in every local run.
+      # tests see only PATH and HOME; docs/upgrade.md gives the same recipe
+      # for a local run.
       - name: Run the tests against the installed pr-agent
         run: |
           env -i PATH="$RUNNER_TEMP/venv/bin:/usr/bin:/bin" HOME="$HOME" "$RUNNER_TEMP/venv/bin/python" -m pytest tests/pinned -v
