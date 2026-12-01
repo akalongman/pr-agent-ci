@@ -76,6 +76,7 @@ PR_URL = "https://gitlab.example/g/p/-/merge_requests/7"
 TARGET = "main"
 REVIEWED = "a" * 40
 DIFF_BASE = "b" * 40
+MERGE = "e" * 40
 
 TEXT = "# Review rules\n\nსახელები ქართულად.\n"
 RULES = "# Rules kept under docs\n"
@@ -175,19 +176,27 @@ def ANCESTOR(commit, of="HEAD"):
     return ("merge-base", "--is-ancestor", commit, of)
 
 
+def REVLIST(base):
+    return ("rev-list", "--min-parents=2", "--max-count=1", f"{base}..HEAD", "--")
+
+
 def DIFF(base):
     return ("diff", "--no-renames", "--name-only", "-z", f"{base}..HEAD", "--")
 
 
-def add_git(fakebin, changed) -> None:
+def add_git(fakebin, changed, merge=None) -> None:
     """Installs a git stand-in for a clone holding REVIEWED and DIFF_BASE, both ancestors as a push makes them.
 
-    It answers decide_skip.py's four calls for those two commits, the diff
-    from either one listing the changed paths; any other call exits 99.
+    It answers decide_skip.py's five calls for those two commits: the
+    rev-list from either one listing merge, or nothing when merge is None,
+    and the diff from either one listing the changed paths; any other call
+    exits 99.
     """
     listed = b"".join(os.fsencode(path) + b"\0" for path in changed)
+    merges = b"" if merge is None else merge.encode() + b"\n"
     table = {
         CAT(REVIEWED): b"", ANCESTOR(REVIEWED): b"", CAT(DIFF_BASE): b"", ANCESTOR(DIFF_BASE, REVIEWED): b"",
+        REVLIST(REVIEWED): merges, REVLIST(DIFF_BASE): merges,
         DIFF(REVIEWED): listed, DIFF(DIFF_BASE): listed,
     }
     branches = []
@@ -285,7 +294,8 @@ class RunResult:
 def run(tmp_path, fakebin, standin, keychain_copy, reviewer_python):
     """A function: run(**case) runs this test's copy of run.sh once and returns a RunResult.
 
-    The case: changed lists the paths git diff reports; skip_paths is
+    The case: changed lists the paths git diff reports; merge is the merge
+    commit git rev-list reports since the base, None for none; skip_paths is
     REVIEW_SKIP_PATHS; record says whether the notes hold pr-agent's record
     of REVIEWED; primary, secondary and tertiary are the probe answers for
     the three keys (None leaves a variable unset); instructions is the text
@@ -302,8 +312,8 @@ def run(tmp_path, fakebin, standin, keychain_copy, reviewer_python):
     shutil.copytree(keychain_copy(standin), home / "keychain")
     used = False
 
-    def go(*, changed=("app/x.php",), skip_paths="*.md", record=True, primary=OK, secondary=OK, tertiary=OK,
-           instructions=TEXT, env=None, answers=None, venv_status=0, pip_status=0, bash_options=()):
+    def go(*, changed=("app/x.php",), merge=None, skip_paths="*.md", record=True, primary=OK, secondary=OK,
+           tertiary=OK, instructions=TEXT, env=None, answers=None, venv_status=0, pip_status=0, bash_options=()):
         nonlocal used
         assert not used, "run() runs once per test: the stand-ins are added once"
         used = True
@@ -316,7 +326,7 @@ def run(tmp_path, fakebin, standin, keychain_copy, reviewer_python):
         (checkout / "docs").mkdir()
         (checkout / "docs" / "rules.md").write_bytes(RULES.encode())
         programs = tmp_path / "python3-programs"
-        add_git(fakebin, changed)
+        add_git(fakebin, changed, merge)
         add_python3(fakebin, home, programs, reviewer_python.python, answers or {}, venv_status, pip_status)
         for tool in NEVER_CALLED:
             fakebin.add(tool)
@@ -438,6 +448,17 @@ def test_a_docs_only_round_is_skipped_before_any_install_probe_or_review(run):
     assert not (result.home / ".venv").exists()
 
 
+def test_a_docs_only_round_with_a_merge_since_the_reviewed_commit_is_reviewed(run):
+    result = run(skip_paths="*.md", changed=["README.md"], merge=MERGE)
+    assert result.returncode == 0, result.stderr
+    assert result.kinds() == ["reviewed_commit", "decide_skip", "venv", "pip", "version", "choose_key", "review"]
+    assert len(result.events) == 1
+    assert (f"decide_skip.py: REVIEW: merge commit {MERGE} is in the history since the reviewed commit "
+            f"{REVIEWED}") in result.stderr_lines()
+    assert result.git_calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE, REVIEWED),
+                                REVLIST(REVIEWED)]
+
+
 @pytest.mark.parametrize("case, message", [
     ({"env": {"GITLAB_TOKEN": None}}, "preflight.sh: ERROR required env var GITLAB_TOKEN is empty or unset"),
     ({"instructions": None}, "preflight.sh: ERROR instruction file not found at REVIEW.md"),
@@ -539,7 +560,7 @@ def test_the_recorded_commit_and_the_diff_base_reach_the_skip_decision(run):
     result = run()
     assert reviewed_line(REVIEWED) in result.stderr_lines()
     assert result.git_calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE, REVIEWED),
-                                DIFF(REVIEWED)]
+                                REVLIST(REVIEWED), DIFF(REVIEWED)]
     assert [entry["path"].partition("?")[0] for entry in result.gitlab_requests] == [
         "/api/v4/user", f"/api/v4/projects/{PROJECT_ID}/merge_requests/{IID}/notes"]
 
@@ -549,7 +570,7 @@ def test_without_a_record_the_diff_base_decides(run):
     assert result.returncode == 0 and result.events == []  # docs only since the diff base: skipped
     assert reviewed_line("none") in result.stderr_lines()
     assert result.call("decide_skip")["argv"][2:] == ["--reviewed", "", "--diff-base", DIFF_BASE]
-    assert result.git_calls == [CAT(DIFF_BASE), DIFF(DIFF_BASE)]
+    assert result.git_calls == [CAT(DIFF_BASE), REVLIST(DIFF_BASE), DIFF(DIFF_BASE)]
 
 
 @pytest.mark.parametrize("event_type", [None, "", "detached"])

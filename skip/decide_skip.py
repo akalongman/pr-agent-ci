@@ -44,6 +44,13 @@ past the reviewed commit and can keep the source's version of a file the
 target changed: the delta since the reviewed commit then shows no code
 while the merge request's diff does.
 
+A merge commit between the chosen base and HEAD means the round is
+reviewed, whichever base was chosen. This guard does not depend on what
+GitLab reports as the diff base: whether GitLab moves the diff base after
+such a merge, and whether the pipeline sees the moved value, is unchecked,
+while git's own history answers without either. The guard runs before the
+diff, and a rev-list call that fails means review as well.
+
 The changed paths are those `git diff --no-renames --name-only -z
 <base>..HEAD --` lists. With rename detection off a renamed file is listed
 under its old and its new path, so a code file moved to a path that needs no
@@ -58,6 +65,7 @@ The script makes these git calls and no others:
     git cat-file -e <commit>^{commit}
     git merge-base --is-ancestor <reviewed> HEAD
     git merge-base --is-ancestor <diff base> <reviewed>
+    git rev-list --min-parents=2 --max-count=1 <base>..HEAD --
     git diff --no-renames --name-only -z <base>..HEAD --
 
 git's stderr is discarded, and a git that cannot be started counts as a
@@ -169,6 +177,24 @@ def _unusable(role, commit, git, need_ancestor):
     return None
 
 
+def _merge_since(base, since, git):
+    """Return why the history since base needs review, or None when it holds no merge commit.
+
+    rev-list exits 0 and prints nothing when no commit between base and HEAD
+    has two parents or more; anything it prints names one. Any other status
+    is a check that failed.
+    """
+    status, output = git(["rev-list", "--min-parents=2", "--max-count=1", f"{base}..HEAD", "--"])
+    if status == GIT_NOT_STARTED:
+        return f"the history since {since} could not be checked for a merge commit (git could not be started)"
+    if status != 0:
+        return f"the history since {since} could not be checked for a merge commit (git exit {status})"
+    if output:
+        merge = os.fsdecode(output.removesuffix(b"\n"))
+        return f"merge commit {shown(merge)} is in the history since {since}"
+    return None
+
+
 def changed_paths(base: str, git: Git) -> list[str] | None:
     """Return the paths changed between base and HEAD, or None when git fails or its output cannot be read.
 
@@ -193,6 +219,9 @@ def decide(reviewed: str, diff_base: str, patterns: Sequence[str], instructions:
     base, since = _choose_base(reviewed, diff_base, git)
     if base is None:
         return REVIEW, f"no usable diff base: {since}"
+    why = _merge_since(base, since, git)
+    if why is not None:
+        return REVIEW, why
     paths = changed_paths(base, git)
     if paths is None:
         return REVIEW, f"the paths changed since {since} cannot be read from git diff"
