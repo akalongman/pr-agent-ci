@@ -159,7 +159,7 @@ def test_the_script_imports_only_the_standard_library():
     (["openspec/changes/x/tasks.md", "docs/dev/guide.md"], False),
     (["openspec/changes/x/.openspec.yaml"], False),          # under openspec/, not Markdown
     (["openspec/specs/a/spec.md", "app/Models/User.php"], True),
-    (["src/rules.py", "docs/rules.md"], True),               # a rename, listed as both paths (Review Focus 3)
+    (["src/rules.py", "docs/rules.md"], True),               # a rename, listed under its old and new path
     (["REVIEW.md"], True),                                   # the instruction file is always reviewable
     (["docs/REVIEW.md"], False),                             # only the configured path
     ([], True),                                              # nothing changed: pr-agent's own check decides
@@ -237,15 +237,15 @@ def test_base_is_the_diff_base_when_history_was_rewritten():
 
 @pytest.mark.parametrize("status", [1, 128], ids=["status 1", "status 128 as git gives it"])
 def test_base_is_the_diff_base_when_the_reviewed_commit_is_missing(status):
-    # Review Focus 1: the runner's clone lacks the last reviewed commit.
+    # The runner's clone lacks the last reviewed commit, so the diff base decides.
     git = fake_git({CAT(REVIEWED): (status, b""), **ON_DIFF_BASE})
     assert pick_base(REVIEWED, DIFF_BASE, git) == DIFF_BASE
     assert git.calls == [CAT(REVIEWED), *ON_DIFF_BASE_CALLS]
 
 
 def test_base_is_the_diff_base_when_there_is_no_reviewed_commit():
-    # Review Focus 4: after a retarget the reader prints nothing, so the
-    # merge request's diff base decides, and the empty value makes no call.
+    # After a retarget the reader prints nothing, so the merge request's diff
+    # base decides, and the empty value makes no call.
     git = fake_git(ON_DIFF_BASE)
     assert pick_base("", DIFF_BASE, git) == DIFF_BASE
     assert git.calls == ON_DIFF_BASE_CALLS
@@ -273,18 +273,18 @@ def test_a_value_that_is_not_a_commit_hash_reaches_no_git_call(value):
 
 
 def test_base_is_the_diff_base_after_the_target_was_merged_into_the_source():
-    # Review Focus 6: a merge of the target branch into the source branch
-    # moves the diff base past the reviewed commit, so
+    # A merge of the target branch into the source branch moves the diff
+    # base past the reviewed commit, so
     # merge-base --is-ancestor <diff base> <reviewed> exits 1.
     git = fake_git({**ON_REVIEWED, ANCESTOR(DIFF_BASE, REVIEWED): FAIL})
     assert pick_base(REVIEWED, DIFF_BASE, git) == DIFF_BASE
     assert git.calls == ON_REVIEWED_CALLS
 
 
-# The two shapes the controller's probes built in a real repository (git
-# 2.53.0): the source branch merges the target and keeps its own app.php over
-# the target's change. R..HEAD lists only README.md, while the merge
-# request's diff, from the moved diff base, holds app.php.
+# Two shapes built with git 2.53.0 in a real repository: the source branch
+# merges the target and keeps its own app.php over the target's change.
+# R..HEAD lists only README.md, while the merge request's diff, from the
+# moved diff base, holds app.php.
 @pytest.mark.parametrize("since_diff_base", [
     b"README.md\x00app.php\x00",
     b"app.php\x00",
@@ -320,8 +320,8 @@ def test_a_merge_since_the_reviewed_commit_is_reviewed(output, name):
 
 
 def test_a_merge_with_an_unmoved_diff_base_is_reviewed():
-    # Review Focus 6 with a stale diff base: the source branch merges the
-    # target and keeps its own app.php over the target's change, then a docs
+    # A merge with a stale diff base: the source branch merges the target
+    # and keeps its own app.php over the target's change, then a docs
     # commit follows. When the diff base the pipeline sees has not moved past
     # the reviewed commit, it is still an ancestor of it, so the reviewed
     # commit is the base and the diff since it lists only README.md.
@@ -449,7 +449,7 @@ def test_a_missing_reviewed_commit_with_a_docs_only_merge_request_is_skipped():
     (b"docs/a.md\x00", "SKIP"),
 ], ids=["code", "docs only"])
 def test_an_empty_reviewed_commit_with_a_usable_diff_base_decides_on_the_diff_base(changed, expected):
-    # Review Focus 4: the reader prints nothing after a retarget.
+    # After a retarget the reader prints nothing.
     git = fake_git({**ON_DIFF_BASE, REVLIST(DIFF_BASE): NO_MERGE, DIFF(DIFF_BASE): (0, changed)})
     verdict, reason = decide("", DIFF_BASE, P, "REVIEW.md", git)
     assert verdict == expected
@@ -492,7 +492,7 @@ def test_a_docs_only_delta_is_skipped_and_the_reason_lists_base_and_files():
 
 
 def test_a_code_file_renamed_to_a_path_needing_no_review_is_reviewed():
-    # Review Focus 3: with rename detection off git lists the old path too.
+    # A rename: with rename detection off git lists the old path too.
     # The fake answers only the call with --no-renames.
     git = fake_git({**ON_REVIEWED, REVLIST(REVIEWED): NO_MERGE,
                     DIFF(REVIEWED): (0, b"docs/rules.md\x00src/rules.py\x00")})

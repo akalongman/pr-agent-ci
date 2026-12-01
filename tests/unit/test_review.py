@@ -170,7 +170,7 @@ def review(tmp_path, fakebin, standin, keychain_copy, reviewer_python):
         shutil.copyfile(REPO / name, home / name)
     shutil.copytree(keychain_copy(standin), home / "keychain")
     # Each expects no call: review.sh calls only the Python it is given, and
-    # touch is the command the brief's evaluation probe names.
+    # touch is what a test's instruction text runs if it is ever evaluated.
     for tool in ("python3", "git", "curl", "touch"):
         fakebin.add(tool)
     runs = 0
@@ -255,7 +255,7 @@ def error_line(result: Review) -> str:
     return lines[0]
 
 
-# ---- the brief's cases -------------------------------------------------------
+# ---- one review: the command line, the key, the text and the exit status -----
 
 
 def test_runs_review_once_with_exactly_this_command_line(review):
@@ -309,7 +309,7 @@ def test_the_instruction_text_arrives_unevaluated(review, tmp_path):
     marker = tmp_path / "evaluated"
     text = f'Rule "one": $(touch {marker}) and `touch {marker}`; ქართული; \\n stays two characters\n\n'
     e = review(instructions=text).events[0]
-    assert e["instructions"] == "\n" + text.rstrip("\n")   # trailing newlines dropped, one leading newline (owner, 2026-12-01)
+    assert e["instructions"] == "\n" + text.rstrip("\n")   # trailing newlines dropped, one newline put before it
     assert not marker.exists()
 
 

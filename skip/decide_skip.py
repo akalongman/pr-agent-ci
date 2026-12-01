@@ -77,9 +77,9 @@ call that failed with status 127.
 File names are decoded with os.fsdecode, the decoding Python applies to
 REVIEW_INSTRUCTIONS from the environment (UTF-8 with surrogateescape in a
 UTF-8 or C locale), so no name can fail to decode and the two compare in
-one form. A name in the
-reason is shown as it is when it is plain, and else in double quotes with
-backslash escapes, so the line stays one line in a CI log.
+one form. A name in the reason is shown as it is when it is plain, and
+else in double quotes with backslash escapes, so the line stays one line
+in a CI log.
 
 Stdlib only. Importing the file runs nothing.
 """
@@ -112,12 +112,14 @@ _NAMED_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 def needs_review(paths: Sequence[str], patterns: Sequence[str], instructions: str) -> bool:
     """Return False only when paths is not empty and every path matches a pattern and none is the instruction file."""
-    return not paths or _first_reviewable(paths, patterns, instructions) is not None
+    return not paths or _first_reviewable(paths, patterns, posixpath.normpath(instructions)) is not None
 
 
-def _first_reviewable(paths, patterns, instructions):
-    """Return the first path that is the instruction file or matches no pattern, or None."""
-    instruction_path = posixpath.normpath(instructions)
+def _first_reviewable(paths, patterns, instruction_path):
+    """Return the first path that is the instruction file or matches no pattern, or None.
+
+    instruction_path is the instruction path after posixpath.normpath.
+    """
     for path in paths:
         if path == instruction_path or not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns):
             return path
@@ -135,8 +137,8 @@ def _choose_base(reviewed, diff_base, git):
     The reviewed commit needs a usable diff base among its ancestors, so a
     usable reviewed commit without one gives no base at all.
     """
-    why_not_reviewed = _unusable("reviewed commit", reviewed, git, need_ancestor=True)
-    why_not_diff_base = _unusable("diff base", diff_base, git, need_ancestor=True)
+    why_not_reviewed = _unusable("reviewed commit", reviewed, git)
+    why_not_diff_base = _unusable("diff base", diff_base, git)
     if why_not_diff_base is not None:
         if why_not_reviewed is None:
             return None, (f"{why_not_diff_base}; reviewed commit {reviewed} counts only with the diff base "
@@ -154,7 +156,7 @@ def _choose_base(reviewed, diff_base, git):
     return diff_base, f"the diff base {diff_base} ({why_not_reviewed})"
 
 
-def _unusable(role, commit, git, need_ancestor):
+def _unusable(role, commit, git):
     """Return why commit cannot be the base, or None when it can.
 
     cat-file exits 128 for a commit the clone lacks (the ^{commit} peel
@@ -171,12 +173,11 @@ def _unusable(role, commit, git, need_ancestor):
         return f"{role} {commit} could not be checked (git could not be started)"
     if status != 0:
         return f"{role} {commit} is not a commit in the clone (git exit {status})"
-    if need_ancestor:
-        status = git(["merge-base", "--is-ancestor", commit, "HEAD"])[0]
-        if status == 1:
-            return f"{role} {commit} is not an ancestor of HEAD"
-        if status != 0:
-            return f"{role} {commit} could not be checked against HEAD (git exit {status})"
+    status = git(["merge-base", "--is-ancestor", commit, "HEAD"])[0]
+    if status == 1:
+        return f"{role} {commit} is not an ancestor of HEAD"
+    if status != 0:
+        return f"{role} {commit} could not be checked against HEAD (git exit {status})"
     return None
 
 
@@ -230,11 +231,12 @@ def decide(reviewed: str, diff_base: str, patterns: Sequence[str], instructions:
         return REVIEW, f"the paths changed since {since} cannot be read from git diff"
     if not paths:
         return REVIEW, f"nothing changed since {since}; pr-agent's own unchanged check decides"
-    path = _first_reviewable(paths, patterns, instructions)
+    instruction_path = posixpath.normpath(instructions)
+    path = _first_reviewable(paths, patterns, instruction_path)
     if path is None:
         listed = ", ".join(shown(name) for name in paths)
         return SKIP, f"only paths matching REVIEW_SKIP_PATHS changed since {since}: {listed}; {FORCE_HINT}"
-    if path == posixpath.normpath(instructions):
+    if path == instruction_path:
         return REVIEW, f"the instruction file {shown(path)} changed since {since}"
     return REVIEW, f"{shown(path)} changed since {since} and matches no REVIEW_SKIP_PATHS pattern"
 

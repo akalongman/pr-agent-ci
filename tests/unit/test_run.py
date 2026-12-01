@@ -413,7 +413,7 @@ def reviewed_line(commit: str) -> str:
     return f"run.sh: reviewed commit: {commit}"
 
 
-# ---- the brief's cases -------------------------------------------------------
+# ---- one job: install, skip, refusals and secrets ----------------------------
 
 
 def test_a_normal_round_installs_then_reviews(run):

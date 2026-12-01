@@ -71,12 +71,11 @@ ignore_pr_title = []
 [pr_reviewer]
 # The cap on findings one review reports (upstream default 6).
 num_max_findings = 8
-# The review states whether the change adds or updates relevant tests. On upstream
-# as well; set here so it holds whatever a later release defaults to.
+# The review states whether the change adds or updates relevant tests (on upstream
+# as well).
 require_tests_review = true
 # The review names security concerns in the change, such as exposed secrets or
-# injection. On upstream as well; set here so it holds whatever a later release
-# defaults to.
+# injection (on upstream as well).
 require_security_review = true
 # Up to three failure scenarios grounded in the changed code, each with what would
 # catch it (off upstream). They guide the review and are not findings.
