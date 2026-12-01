@@ -1,7 +1,11 @@
 name: CI
 
 on:
+  # A push runs on main only and a pull request on every target, so a pull
+  # request from a branch of this repository runs each job once; a branch is
+  # tested through its pull request.
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -30,7 +34,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install the test requirements
         run: |
-          python -m pip install --require-hashes --only-binary :all: -r requirements-test.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary :all: \
+            -r requirements-test.txt
       - name: Run the unit tests
         run: python -m pytest -v
 
@@ -53,7 +58,8 @@ jobs:
       - name: Install both requirement files into a fresh venv
         run: |
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary :all: -r requirements.txt -r requirements-test.txt
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check --require-hashes \
+            --only-binary :all: -r requirements.txt -r requirements-test.txt
       # pr-agent reads every environment variable into its settings, so the
       # tests see only PATH and HOME, as in every local run.
       - name: Run the tests against the installed pr-agent
