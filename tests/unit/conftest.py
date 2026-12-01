@@ -438,8 +438,13 @@ def keychain_copy(tmp_path, monkeypatch):
     The endpoint is taken from the stand-in object, so a copy can point
     nowhere else. Each call also deletes from os.environ, until the test
     ends, every variable whose lowercased name ends in "_proxy", the names
-    urllib reads its proxies from, so an environment a test builds from
-    os.environ sends the copy's request to the stand-in and to no proxy.
+    urllib reads its proxies from, and then sets no_proxy and NO_PROXY to
+    *, which exempts every host. So an environment a test builds from
+    os.environ sends the copy's request to the stand-in and to no proxy:
+    urllib falls back to the system's proxy settings on macOS and Windows
+    only while the environment names no proxy variable at all, and the
+    two entries end that. An environment a test builds from nothing gives
+    the copy the same two entries.
     """
     copies = 0
 
@@ -450,6 +455,8 @@ def keychain_copy(tmp_path, monkeypatch):
         for name in list(os.environ):
             if name.lower().endswith("_proxy"):
                 monkeypatch.delenv(name)
+        monkeypatch.setenv("no_proxy", "*")
+        monkeypatch.setenv("NO_PROXY", "*")
         copies += 1
         root = tmp_path / f"keychain-copy-{copies}"
         root.mkdir()

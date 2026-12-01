@@ -129,6 +129,16 @@ def test_the_example_leaves_no_file_behind(fakebin, tmp_path):
     assert list(tmpdir.iterdir()) == []
 
 
+def test_the_example_calls_curl_with_exactly_these_flags(fakebin, tmp_path):
+    # The stand-in answers whatever flags come before the address, so only
+    # this pin keeps -f: without it curl exits 0 on an HTTP error and prints
+    # the error page, which bash -c would then run as the script. -sS hides
+    # the progress meter but still prints an error, and -L follows a redirect.
+    run_example(fakebin, tmp_path, "true\n", curl_status=0)
+    [call] = fakebin.calls("curl")
+    assert call["argv"] == ["-fsSL", BOOTSTRAP_URL]
+
+
 def test_the_example_writes_no_file_argument(fakebin, tmp_path):
     run_example(fakebin, tmp_path, "true\n", curl_status=0)
     [call] = fakebin.calls("curl")

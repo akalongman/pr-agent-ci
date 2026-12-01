@@ -13,12 +13,16 @@ module imports the package, as upstream's own unit tests set it. Unlike
 theirs, this overrides a value already in the environment, since these
 tests never use the live map.
 
-Every socket connection fails for the whole session: socket.socket.connect,
+Every socket connection fails for the whole session, and so does every name
+lookup through the socket module: socket.socket.connect,
 socket.socket.connect_ex and socket.create_connection raise NetworkRefused,
-which names the address. A package that reaches the network at import or in
-a test therefore fails instead of contacting a real service. NetworkRefused
-is not an OSError, so a library that treats a connection failure as an
-expected outcome does not catch it as one.
+which names the address, and so do getaddrinfo, gethostbyname,
+gethostbyname_ex, gethostbyaddr and getnameinfo, naming the host or address
+asked for, before any query is sent. A package that reaches the network at
+import or in a test therefore fails instead of contacting a real service.
+NetworkRefused is not an OSError, so a library that treats a connection or
+lookup failure as an expected outcome does not catch it as one.
+test_network_guard.py proves both refusals.
 
 The refusal holds for the whole process, and some of the other tests talk
 to a stand-in on loopback, so a session that collects tests outside this
@@ -38,7 +42,7 @@ HERE = Path(__file__).resolve().parent
 
 
 class NetworkRefused(RuntimeError):
-    """Raised for every socket connection the drift tests attempt."""
+    """Raised for every socket connection and name lookup the drift tests attempt."""
 
 
 def _refuse(address):
@@ -53,9 +57,18 @@ def _refuse_create_connection(address, *args, **kwargs):
     _refuse(address)
 
 
+def _refuse_lookup(name, *args, **kwargs):
+    raise NetworkRefused(f"the drift tests refuse every name lookup; one was attempted for {name!r}")
+
+
 socket.socket.connect = _refuse_connect
 socket.socket.connect_ex = _refuse_connect
 socket.create_connection = _refuse_create_connection
+socket.getaddrinfo = _refuse_lookup
+socket.gethostbyname = _refuse_lookup
+socket.gethostbyname_ex = _refuse_lookup
+socket.gethostbyaddr = _refuse_lookup
+socket.getnameinfo = _refuse_lookup
 
 
 @pytest.hookimpl(trylast=True)

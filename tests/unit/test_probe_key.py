@@ -193,11 +193,12 @@ def run_copy(standin, keychain: Path, argv, environment: dict):
 def run_probe(standin, keychain: Path, argv=(KEY_VARIABLE,), **env):
     """Runs the probe of the copy keychain with the arguments argv and the test environment.
 
-    The environment holds the key in KEY_VARIABLE and nothing else; env
+    The environment holds the key in KEY_VARIABLE and no_proxy and NO_PROXY
+    set to *, as keychain_copy leaves os.environ, and nothing else; env
     changes it, None unsetting a variable. The run is checked as run_copy
     checks it.
     """
-    environment = {KEY_VARIABLE: KEY}
+    environment = {KEY_VARIABLE: KEY, "no_proxy": "*", "NO_PROXY": "*"}
     for name, value in env.items():
         if value is None:
             environment.pop(name, None)
@@ -451,6 +452,25 @@ def test_the_shipped_probe_reads_no_test_variable():
     assert reads == ["os.environ.get(variable_name, '')"]
 
 
+def test_the_shipped_probe_holds_one_url_literal_the_endpoint():
+    # A second URL in the code could send the key somewhere no copy's ENDPOINT
+    # replaces. Every string literal of the parsed file counts: the parts of
+    # an f-string and the docstrings too, since a URL that belongs in prose
+    # goes in a comment, as the probe's documentation links do. Comments are
+    # not in the syntax tree, so they never count.
+    tree = ast.parse(SHIPPED_PROBE.read_text(encoding="utf-8"))
+    [endpoint] = [
+        ast.literal_eval(node.value) for node in tree.body
+        if isinstance(node, ast.Assign) and [ast.unparse(target) for target in node.targets] == ["ENDPOINT"]
+    ]
+    urls = [
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+        and ("://" if isinstance(node.value, str) else b"://") in node.value
+    ]
+    assert urls == [endpoint]
+
+
 @pytest.mark.parametrize("options, timeout, pause", [
     ({}, ANSWER_TIMEOUT, 0),
     ({"timeout": HANG_TIMEOUT, "retry_pause": None}, HANG_TIMEOUT, None),
@@ -535,20 +555,24 @@ def test_baseline_the_copy_sends_through_a_proxy_its_environment_names(standin, 
     plan(standin, OK)
     keychain = keychain_copy(standin)
     with refusing_address() as proxy:
-        result = run_probe(standin, keychain, http_proxy=proxy)
+        result = run_probe(standin, keychain, http_proxy=proxy, no_proxy=None, NO_PROXY=None)
     assert_class(result, "inconclusive network error", retry_line("network error"))
     assert sent(standin) == []
 
 
-def test_the_copy_runs_with_no_proxy_variable_in_its_environment(standin, keychain_copy, monkeypatch):
+def test_the_copy_runs_with_every_host_exempt_from_proxies(standin, keychain_copy, monkeypatch):
     plan(standin, OK)
     with refusing_address() as proxy:
         for name in PROXY_VARIABLES:
             monkeypatch.setenv(name, proxy)
         keychain = keychain_copy(standin)
-        # Names only: a proxy value can carry credentials.
-        assert [name for name in os.environ if name.lower().endswith("_proxy")] == []
-        assert sorted(urllib.request.getproxies_environment()) == []
+        # Names, then only the values the fixture set: a proxy value can carry credentials.
+        assert sorted(name for name in os.environ if name.lower().endswith("_proxy")) == ["NO_PROXY", "no_proxy"]
+        assert os.environ["no_proxy"] == os.environ["NO_PROXY"] == "*"
+        # The map is not empty, so urllib on macOS and Windows never falls back
+        # to the system's proxy settings, and "*" exempts every host.
+        assert urllib.request.getproxies_environment() == {"no": "*"}
+        assert urllib.request.proxy_bypass_environment("127.0.0.1")
         result = run_copy(standin, keychain, (KEY_VARIABLE,), {**os.environ, KEY_VARIABLE: KEY})
     assert_class(result, "usable")
     assert sent(standin) == [PROBE_REQUEST]

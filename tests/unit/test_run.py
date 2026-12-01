@@ -355,6 +355,8 @@ def run(tmp_path, fakebin, standin, keychain_copy, reviewer_python):
             "GITLAB_TOKEN": TOKEN,
             "REVIEW_SKIP_PATHS": skip_paths,
             "FAKE_PR_AGENT_LOG": str(log),
+            "no_proxy": "*",
+            "NO_PROXY": "*",
         }
         environment.update({name: KEYS[name] for name, answer in keys.items() if answer is not None})
         for name, value in (env or {}).items():
