@@ -16,7 +16,8 @@
 #     link anywhere along it, naming a readable regular file, so it cannot
 #     lead out of the checkout;
 #   - REVIEW_INSTRUCTIONS_MAX_BYTES (default 24000) is a whole number from 1
-#     to 999999999, the file is at most that many bytes as wc -c counts them
+#     to 131038, so the text fits the one environment string that carries it
+#     to pr-agent, the file is at most that many bytes as wc -c counts them
 #     (a file of exactly the cap passes), and it holds no NUL byte.
 #
 # On success it prints one line on stdout: the instruction file's path, size
@@ -142,7 +143,17 @@ fi
 max_bytes="${REVIEW_INSTRUCTIONS_MAX_BYTES:-24000}"
 if ! [[ $max_bytes =~ ^[123456789][0123456789]{0,8}$ ]]; then
     printf -v shown_max '%q' "$max_bytes"
-    fail "REVIEW_INSTRUCTIONS_MAX_BYTES must be a whole number of bytes from 1 to 999999999 with no leading zero, not $shown_max"
+    fail "REVIEW_INSTRUCTIONS_MAX_BYTES must be a whole number of bytes from 1 to 131038 with no leading zero, not $shown_max"
+fi
+
+# review.sh exports the text as PR_REVIEWER__EXTRA_INSTRUCTIONS, a newline
+# first, and Linux starts no program whose single environment string passes
+# 131072 bytes (MAX_ARG_STRLEN). The name with its "=" (32 bytes), that
+# newline and the terminating byte leave 131038 bytes for the text. A larger
+# cap would let the job fail at the start of pr-agent, with no notice on the
+# merge request.
+if ((max_bytes > 131038)); then
+    fail "REVIEW_INSTRUCTIONS_MAX_BYTES is $max_bytes, above the bound of 131038 bytes: the instruction text reaches pr-agent in one environment variable, and Linux refuses to start a program whose single environment string, name and terminating byte included, passes 131072 bytes"
 fi
 
 instructions_bytes="$(byte_count < "$instructions")"

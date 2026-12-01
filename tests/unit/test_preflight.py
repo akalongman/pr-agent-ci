@@ -32,6 +32,11 @@ TEXT = "# Review rules\n\nსახელები ქართულად.\n"
 SIZE = len(TEXT.encode())
 RULES = "# Rules kept under docs\n"
 DEFAULT_CAP = 24000
+# review.sh exports the text as PR_REVIEWER__EXTRA_INSTRUCTIONS, a newline
+# first. Linux starts no program whose single environment string passes
+# 131072 bytes: the name with its "=" (32 bytes), that newline and the
+# terminating byte leave 131038 bytes for the text.
+EXEC_LIMIT_CAP = 131038
 
 # The real tools preflight.sh runs. Each is a stand-in that records its
 # arguments and then runs the real tool, so a test can read every argument
@@ -146,6 +151,7 @@ SCENARIOS = {
     "missing instruction file": ({"REVIEW_INSTRUCTIONS": "missing.md"}, ()),
     "symbolic link": ({"REVIEW_INSTRUCTIONS": "link.md"}, ()),
     "bad cap": ({"REVIEW_INSTRUCTIONS_MAX_BYTES": "abc"}, ()),
+    "cap above the exec limit": ({"REVIEW_INSTRUCTIONS_MAX_BYTES": "131039"}, ()),
     "over the cap": ({"REVIEW_INSTRUCTIONS_MAX_BYTES": "1"}, ()),
     "bash -x": ({}, ("-x",)),
     "SHELLOPTS=xtrace": ({"SHELLOPTS": "xtrace"}, ()),
@@ -311,9 +317,20 @@ def test_never_evaluates_the_cap_as_arithmetic(project):
     assert not (project.path / "evaluated").exists()
 
 
-def test_accepts_the_largest_cap(project):
-    env = {**FULL_ENV, "REVIEW_INSTRUCTIONS_MAX_BYTES": "999999999"}
-    assert_passes(run_preflight(project, env), validated_line("REVIEW.md", TEXT.encode(), env))
+def test_accepts_a_cap_of_the_exec_limit_and_a_file_that_size(project):
+    env = {**FULL_ENV, "REVIEW_INSTRUCTIONS_MAX_BYTES": str(EXEC_LIMIT_CAP), "LC_ALL": "C.UTF-8"}
+    (project.path / "REVIEW.md").write_bytes(sized(EXEC_LIMIT_CAP))
+    assert_passes(run_preflight(project, env), validated_line("REVIEW.md", sized(EXEC_LIMIT_CAP), env))
+
+
+# 999999999 is the largest cap the form check lets through, so the bound refuses it.
+@pytest.mark.parametrize("cap", [str(EXEC_LIMIT_CAP + 1), "999999999"])
+def test_refuses_a_cap_above_the_exec_limit(project, cap):
+    result = run_preflight(project, {**FULL_ENV, "REVIEW_INSTRUCTIONS_MAX_BYTES": cap})
+    assert error_line(result) == (
+        f"preflight.sh: ERROR REVIEW_INSTRUCTIONS_MAX_BYTES is {cap}, above the bound of {EXEC_LIMIT_CAP} bytes: "
+        "the instruction text reaches pr-agent in one environment variable, and Linux refuses to start a program "
+        "whose single environment string, name and terminating byte included, passes 131072 bytes")
 
 
 def test_an_empty_cap_variable_means_the_default(project):
@@ -355,6 +372,8 @@ def test_checks_in_the_order_of_the_gate(project):
         ({"CI_SERVER_URL": SERVER}, "ANTHROPIC_API_KEY3 equals ANTHROPIC_API_KEY2;"),
         ({"ANTHROPIC_API_KEY3": KEY3}, "not found"),
         ({"REVIEW_INSTRUCTIONS": "docs/nul.md"}, "REVIEW_INSTRUCTIONS_MAX_BYTES must be"),
+        # The bound refuses the cap itself, so it fires on a file far below it.
+        ({"REVIEW_INSTRUCTIONS_MAX_BYTES": "131039"}, "above the bound of 131038 bytes"),
         # The size is checked before the NUL scan, so the scan reads at most the cap.
         ({"REVIEW_INSTRUCTIONS_MAX_BYTES": "5"}, "over the cap of 5 bytes"),
         ({"REVIEW_INSTRUCTIONS_MAX_BYTES": "24000"}, "NUL byte"),
