@@ -451,11 +451,22 @@ review; the job log says which. To review anyway:
 
    - **Key** `REVIEW_SKIP_PATHS` and **Value** `/`, with Type and
      Environments left at their defaults (Variable, All).
-   - **Protect variable** left unselected. A protected variable "is only
-     available in pipelines that run on protected branches or protected
-     tags" ([for a project](https://docs.gitlab.com/ci/variables/#for-a-project)),
+   - **Protect variable** cleared. A protected variable "is only available
+     in pipelines that run on protected branches or protected tags"
+     ([for a project](https://docs.gitlab.com/ci/variables/#for-a-project)),
      and reaches a merge request pipeline only under further conditions
      ([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
+     The form may open with the box selected: it selects it for a new
+     variable when the instance setting "Protect CI/CD variables by
+     default" is on, which GitLab documents as "Set all new CI/CD variables
+     in projects and groups to be protected by default"
+     ([protect CI/CD variables by default](https://docs.gitlab.com/administration/settings/continuous_integration/#protect-cicd-variables-by-default)).
+     That page does not state the setting's default; GitLab's source at
+     release v19.5.1 gives it `default: 'true'`
+     ([protected_ci_variables.yml](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/config/application_setting_columns/protected_ci_variables.yml)),
+     and the form sets `protected: true` on a new variable while it is on
+     ([ci_variable_drawer.vue](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/app/assets/javascripts/ci/ci_variable_list/components/ci_variable_drawer.vue)).
+     So clear the box whatever the form shows.
    - **Visibility** set to Visible. Since GitLab 18.3 a new variable is
      Masked by default
      ([for a project](https://docs.gitlab.com/ci/variables/#for-a-project)),
@@ -478,13 +489,15 @@ review; the job log says which. To review anyway:
    ```
 
    A `decide_skip.py: SKIP` line instead means the variable did not reach
-   the job. The `SKIP` line itself ends with the hint "to force a review,
-   empty REVIEW_SKIP_PATHS for one run and delete the reviewer's hidden
-   record note on the merge request". The value `/` does the first half:
-   with it, as with an empty value, no pattern can match, and it does not
-   depend on GitLab saving a variable with an empty value, which GitLab's
-   CI/CD variables page does not address. The second half is step 2,
-   needed only when pr-agent's unchanged check then ends the round.
+   the job, for example because it was saved protected: edit it, clear
+   **Protect variable**, and run the pipeline again. The `SKIP` line
+   itself ends with the hint "to force a review, empty REVIEW_SKIP_PATHS
+   for one run and delete the reviewer's hidden record note on the merge
+   request". The value `/` does the first half: with it, as with an empty
+   value, no pattern can match, and it does not depend on GitLab saving a
+   variable with an empty value, which GitLab's CI/CD variables page does
+   not address. The second half is step 2, needed only when pr-agent's
+   unchanged check then ends the round.
 2. **When pr-agent's unchanged check ends the round** (the merge request is
    unchanged since its last clean review), delete the reviewer's record
    note, which is what that check reads. Its body holds
