@@ -30,13 +30,16 @@ that round without a model call.
 
 The base is the reviewed commit when it is a commit hash (7 to 64 lowercase
 hex digits), a commit in the clone and an ancestor of HEAD, and the diff base
-is a commit hash, a commit in the clone and an ancestor of the reviewed
-commit. Else it is the diff base when that is a commit hash and a commit in
-the clone. Else there is none. An empty value, or one that is not a commit
-hash, reaches no git call. So after a rewritten history, a retarget (the
-reader then prints nothing) or a clone that lacks the reviewed commit, the
-whole merge request diff decides, and without a diff base the round is
-reviewed.
+is a commit hash, a commit in the clone, an ancestor of HEAD and an ancestor
+of the reviewed commit. Else it is the diff base when that is a commit hash,
+a commit in the clone and an ancestor of HEAD. Else there is none. Either
+base counts only as an ancestor of HEAD in the clone's own history: a
+shallow clone can hold an old diff base behind its cut-off, and the merge
+check below cannot see past the cut-off. An empty value, or one that is not
+a commit hash, reaches no git call. So after a rewritten history, a retarget
+(the reader then prints nothing) or a clone that lacks the reviewed commit,
+the whole merge request diff decides, and without a usable diff base the
+round is reviewed.
 
 The check of the diff base against the reviewed commit catches a merge of
 the target branch into the source branch. Such a merge moves the diff base
@@ -63,7 +66,7 @@ preflight.sh accepts, such as docs/./rules.md, names the path git lists.
 The script makes these git calls and no others:
 
     git cat-file -e <commit>^{commit}
-    git merge-base --is-ancestor <reviewed> HEAD
+    git merge-base --is-ancestor <commit> HEAD
     git merge-base --is-ancestor <diff base> <reviewed>
     git rev-list --min-parents=2 --max-count=1 <base>..HEAD --
     git diff --no-renames --name-only -z <base>..HEAD --
@@ -133,7 +136,7 @@ def _choose_base(reviewed, diff_base, git):
     usable reviewed commit without one gives no base at all.
     """
     why_not_reviewed = _unusable("reviewed commit", reviewed, git, need_ancestor=True)
-    why_not_diff_base = _unusable("diff base", diff_base, git, need_ancestor=False)
+    why_not_diff_base = _unusable("diff base", diff_base, git, need_ancestor=True)
     if why_not_diff_base is not None:
         if why_not_reviewed is None:
             return None, (f"{why_not_diff_base}; reviewed commit {reviewed} counts only with the diff base "

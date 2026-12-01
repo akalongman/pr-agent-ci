@@ -72,9 +72,9 @@ FORCE_HINT = (
 
 
 # The only git calls the script may make, as argument lists after "git":
-# cat-file, merge-base --is-ancestor <reviewed> HEAD, merge-base
-# --is-ancestor <diff base> <reviewed>, rev-list of the merge commits since
-# the base, and diff.
+# cat-file, merge-base --is-ancestor <reviewed or diff base> HEAD,
+# merge-base --is-ancestor <diff base> <reviewed>, rev-list of the merge
+# commits since the base, and diff.
 def CAT(commit):
     return ("cat-file", "-e", f"{commit}^{{commit}}")
 
@@ -101,9 +101,14 @@ FAIL = (1, b"")
 MISSING = (128, b"")
 # The answers that make the reviewed commit the base, and the calls that ask
 # for them: it is present and an ancestor of HEAD, and the diff base is
-# present and an ancestor of it.
-ON_REVIEWED = {CAT(REVIEWED): OK, ANCESTOR(REVIEWED): OK, CAT(DIFF_BASE): OK, ANCESTOR(DIFF_BASE, REVIEWED): OK}
-ON_REVIEWED_CALLS = [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE, REVIEWED)]
+# present, an ancestor of HEAD and an ancestor of it.
+ON_REVIEWED = {CAT(REVIEWED): OK, ANCESTOR(REVIEWED): OK, CAT(DIFF_BASE): OK, ANCESTOR(DIFF_BASE): OK,
+               ANCESTOR(DIFF_BASE, REVIEWED): OK}
+ON_REVIEWED_CALLS = [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE),
+                     ANCESTOR(DIFF_BASE, REVIEWED)]
+# The answers that make the diff base usable: present and an ancestor of HEAD.
+ON_DIFF_BASE = {CAT(DIFF_BASE): OK, ANCESTOR(DIFF_BASE): OK}
+ON_DIFF_BASE_CALLS = [CAT(DIFF_BASE), ANCESTOR(DIFF_BASE)]
 
 
 class FakeGit:
@@ -225,25 +230,25 @@ def test_base_is_the_reviewed_commit_when_it_is_an_ancestor():
 
 
 def test_base_is_the_diff_base_when_history_was_rewritten():
-    git = fake_git({CAT(REVIEWED): OK, ANCESTOR(REVIEWED): FAIL, CAT(DIFF_BASE): OK})
+    git = fake_git({CAT(REVIEWED): OK, ANCESTOR(REVIEWED): FAIL, **ON_DIFF_BASE})
     assert pick_base(REVIEWED, DIFF_BASE, git) == DIFF_BASE
-    assert git.calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE)]
+    assert git.calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), *ON_DIFF_BASE_CALLS]
 
 
 @pytest.mark.parametrize("status", [1, 128], ids=["status 1", "status 128 as git gives it"])
 def test_base_is_the_diff_base_when_the_reviewed_commit_is_missing(status):
     # Review Focus 1: the runner's clone lacks the last reviewed commit.
-    git = fake_git({CAT(REVIEWED): (status, b""), CAT(DIFF_BASE): OK})
+    git = fake_git({CAT(REVIEWED): (status, b""), **ON_DIFF_BASE})
     assert pick_base(REVIEWED, DIFF_BASE, git) == DIFF_BASE
-    assert git.calls == [CAT(REVIEWED), CAT(DIFF_BASE)]
+    assert git.calls == [CAT(REVIEWED), *ON_DIFF_BASE_CALLS]
 
 
 def test_base_is_the_diff_base_when_there_is_no_reviewed_commit():
     # Review Focus 4: after a retarget the reader prints nothing, so the
     # merge request's diff base decides, and the empty value makes no call.
-    git = fake_git({CAT(DIFF_BASE): OK})
+    git = fake_git(ON_DIFF_BASE)
     assert pick_base("", DIFF_BASE, git) == DIFF_BASE
-    assert git.calls == [CAT(DIFF_BASE)]
+    assert git.calls == ON_DIFF_BASE_CALLS
 
 
 def test_there_is_no_base_when_the_diff_base_is_missing_too():
@@ -255,9 +260,9 @@ def test_there_is_no_base_when_the_diff_base_is_missing_too():
                          ids=["a ref", "an option", "an option with a value", "too short", "upper case",
                               "too long", "a trailing newline"])
 def test_a_value_that_is_not_a_commit_hash_reaches_no_git_call(value):
-    git = fake_git({CAT(DIFF_BASE): OK})
+    git = fake_git(ON_DIFF_BASE)
     assert pick_base(value, DIFF_BASE, git) == DIFF_BASE
-    assert git.calls == [CAT(DIFF_BASE)]
+    assert git.calls == ON_DIFF_BASE_CALLS
     git = fake_git({})
     assert pick_base("", value, git) is None
     assert git.calls == []
@@ -329,12 +334,12 @@ def test_a_merge_with_an_unmoved_diff_base_is_reviewed():
 
 
 def test_a_merge_since_the_diff_base_is_reviewed():
-    git = fake_git({CAT(DIFF_BASE): OK, REVLIST(DIFF_BASE): (0, MERGE.encode() + b"\n"),
+    git = fake_git({**ON_DIFF_BASE, REVLIST(DIFF_BASE): (0, MERGE.encode() + b"\n"),
                     DIFF(DIFF_BASE): (0, b"docs/a.md\x00")})
     verdict, reason = decide("", DIFF_BASE, P, "REVIEW.md", git)
     assert verdict == "REVIEW"
     assert reason == f"merge commit {MERGE} is in the history since the diff base {DIFF_BASE} (no reviewed commit)"
-    assert git.calls == [CAT(DIFF_BASE), REVLIST(DIFF_BASE)]
+    assert git.calls == ON_DIFF_BASE_CALLS + [REVLIST(DIFF_BASE)]
 
 
 @pytest.mark.parametrize("result, why", [
@@ -354,7 +359,7 @@ def test_a_failing_rev_list_is_reviewed(result, why):
 
 @pytest.mark.parametrize("reviewed, table, calls, since", [
     (REVIEWED, ON_REVIEWED, ON_REVIEWED_CALLS, f"the reviewed commit {REVIEWED}"),
-    ("", {CAT(DIFF_BASE): OK}, [CAT(DIFF_BASE)], f"the diff base {DIFF_BASE} (no reviewed commit)"),
+    ("", ON_DIFF_BASE, ON_DIFF_BASE_CALLS, f"the diff base {DIFF_BASE} (no reviewed commit)"),
 ], ids=["since the reviewed commit", "since the diff base"])
 def test_no_merge_keeps_the_docs_only_skip(reviewed, table, calls, since):
     base = reviewed or DIFF_BASE
@@ -365,10 +370,42 @@ def test_no_merge_keeps_the_docs_only_skip(reviewed, table, calls, since):
     assert git.calls == calls + [REVLIST(base), DIFF(base)]
 
 
+# The diff base counts only when it is an ancestor of HEAD in the clone's own
+# history. A shallow clone can hold an old diff base behind its cut-off, and
+# rev-list stops at the cut-off, so it would list no merge from that base.
+# Each table answers rev-list with no merge and the diff with docs only, so
+# without the check the round would be skipped.
+@pytest.mark.parametrize("status, why", [
+    (1, f"diff base {DIFF_BASE} is not an ancestor of HEAD"),
+    (128, f"diff base {DIFF_BASE} could not be checked against HEAD (git exit 128)"),
+], ids=["no ancestor", "git fails"])
+def test_a_diff_base_hidden_behind_a_shallow_cut_off_is_reviewed(status, why):
+    git = fake_git({CAT(DIFF_BASE): OK, ANCESTOR(DIFF_BASE): (status, b""), REVLIST(DIFF_BASE): NO_MERGE,
+                    DIFF(DIFF_BASE): (0, b"README.md\x00")})
+    verdict, reason = decide("", DIFF_BASE, P, "REVIEW.md", git)
+    assert verdict == "REVIEW"
+    assert reason == f"no usable diff base: no reviewed commit; {why}"
+    assert git.calls == [CAT(DIFF_BASE), ANCESTOR(DIFF_BASE)]
+
+
+def test_a_diff_base_off_the_head_history_is_reviewed():
+    # The source was rewritten onto another base: the reviewed commit is no
+    # longer an ancestor of HEAD, and the stale diff base, still in the
+    # clone, is not one either.
+    git = fake_git({CAT(REVIEWED): OK, ANCESTOR(REVIEWED): FAIL, CAT(DIFF_BASE): OK, ANCESTOR(DIFF_BASE): FAIL,
+                    REVLIST(DIFF_BASE): NO_MERGE, DIFF(DIFF_BASE): (0, b"README.md\x00")})
+    verdict, reason = decide(REVIEWED, DIFF_BASE, P, "REVIEW.md", git)
+    assert verdict == "REVIEW"
+    assert reason == (f"no usable diff base: reviewed commit {REVIEWED} is not an ancestor of HEAD; "
+                      f"diff base {DIFF_BASE} is not an ancestor of HEAD")
+    assert git.calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE)]
+
+
 @pytest.mark.parametrize("diff_base, answers, why", [
     ("", {}, "no diff base"),
     (DIFF_BASE, {CAT(DIFF_BASE): MISSING}, f"diff base {DIFF_BASE} is not a commit in the clone (git exit 128)"),
-], ids=["empty", "missing"])
+    (DIFF_BASE, {CAT(DIFF_BASE): OK, ANCESTOR(DIFF_BASE): FAIL}, f"diff base {DIFF_BASE} is not an ancestor of HEAD"),
+], ids=["empty", "missing", "not an ancestor of HEAD"])
 def test_the_reviewed_commit_is_not_the_base_without_a_diff_base(diff_base, answers, why):
     # The delta since the reviewed commit is docs only, so using it would skip.
     git = fake_git({CAT(REVIEWED): OK, ANCESTOR(REVIEWED): OK, DIFF(REVIEWED): (0, b"docs/a.md\x00"), **answers})
@@ -381,13 +418,13 @@ def test_the_reviewed_commit_is_not_the_base_without_a_diff_base(diff_base, answ
 
 
 def test_a_short_hash_is_a_commit_hash():
-    git = fake_git({CAT("abc1234"): OK, ANCESTOR("abc1234"): OK, CAT("bcd2345"): OK,
+    git = fake_git({CAT("abc1234"): OK, ANCESTOR("abc1234"): OK, CAT("bcd2345"): OK, ANCESTOR("bcd2345"): OK,
                     ANCESTOR("bcd2345", "abc1234"): OK})
     assert pick_base("abc1234", "bcd2345", git) == "abc1234"
 
 
 def test_a_missing_reviewed_commit_with_code_in_the_merge_request_is_reviewed():
-    git = fake_git({CAT(DIFF_BASE): OK, REVLIST(DIFF_BASE): NO_MERGE,
+    git = fake_git({**ON_DIFF_BASE, REVLIST(DIFF_BASE): NO_MERGE,
                     DIFF(DIFF_BASE): (0, b"docs/a.md\x00app/Models/User.php\x00")},
                    missing={REVIEWED})
     verdict, reason = decide(REVIEWED, DIFF_BASE, P, "REVIEW.md", git)
@@ -397,14 +434,14 @@ def test_a_missing_reviewed_commit_with_code_in_the_merge_request_is_reviewed():
 
 
 def test_a_missing_reviewed_commit_with_a_docs_only_merge_request_is_skipped():
-    git = fake_git({CAT(DIFF_BASE): OK, REVLIST(DIFF_BASE): NO_MERGE,
+    git = fake_git({**ON_DIFF_BASE, REVLIST(DIFF_BASE): NO_MERGE,
                     DIFF(DIFF_BASE): (0, b"docs/a.md\x00openspec/changes/x/tasks.md\x00")},
                    missing={REVIEWED})
     verdict, reason = decide(REVIEWED, DIFF_BASE, P, "REVIEW.md", git)
     assert verdict == "SKIP"
     assert f"the diff base {DIFF_BASE}" in reason
     assert f"reviewed commit {REVIEWED} is not a commit in the clone" in reason
-    assert git.calls == [CAT(REVIEWED), CAT(DIFF_BASE), REVLIST(DIFF_BASE), DIFF(DIFF_BASE)]
+    assert git.calls == [CAT(REVIEWED), *ON_DIFF_BASE_CALLS, REVLIST(DIFF_BASE), DIFF(DIFF_BASE)]
 
 
 @pytest.mark.parametrize("changed, expected", [
@@ -413,11 +450,11 @@ def test_a_missing_reviewed_commit_with_a_docs_only_merge_request_is_skipped():
 ], ids=["code", "docs only"])
 def test_an_empty_reviewed_commit_with_a_usable_diff_base_decides_on_the_diff_base(changed, expected):
     # Review Focus 4: the reader prints nothing after a retarget.
-    git = fake_git({CAT(DIFF_BASE): OK, REVLIST(DIFF_BASE): NO_MERGE, DIFF(DIFF_BASE): (0, changed)})
+    git = fake_git({**ON_DIFF_BASE, REVLIST(DIFF_BASE): NO_MERGE, DIFF(DIFF_BASE): (0, changed)})
     verdict, reason = decide("", DIFF_BASE, P, "REVIEW.md", git)
     assert verdict == expected
     assert f"the diff base {DIFF_BASE} (no reviewed commit)" in reason
-    assert git.calls == [CAT(DIFF_BASE), REVLIST(DIFF_BASE), DIFF(DIFF_BASE)]
+    assert git.calls == ON_DIFF_BASE_CALLS + [REVLIST(DIFF_BASE), DIFF(DIFF_BASE)]
 
 
 def test_both_commits_missing_is_reviewed():
@@ -505,7 +542,7 @@ def test_the_reason_names_a_git_that_cannot_start():
     (128, f"reviewed commit {REVIEWED} could not be checked against HEAD (git exit 128)"),
 ], ids=["no ancestor", "git fails"])
 def test_the_reason_tells_a_rewritten_history_from_a_failing_ancestor_check(status, phrase):
-    git = fake_git({CAT(REVIEWED): OK, ANCESTOR(REVIEWED): (status, b""), CAT(DIFF_BASE): OK,
+    git = fake_git({CAT(REVIEWED): OK, ANCESTOR(REVIEWED): (status, b""), **ON_DIFF_BASE,
                     REVLIST(DIFF_BASE): NO_MERGE, DIFF(DIFF_BASE): (0, b"app/x.php\x00")})
     verdict, reason = decide(REVIEWED, DIFF_BASE, P, "REVIEW.md", git)
     assert verdict == "REVIEW"
@@ -633,13 +670,13 @@ def test_cli_reviews_a_merge_that_keeps_the_source_version_of_a_target_change(fa
 
 
 def test_cli_takes_the_diff_base_when_the_reviewed_commit_is_empty(fakebin, tmp_path):
-    add_git(fakebin, {CAT(DIFF_BASE): OK, REVLIST(DIFF_BASE): NO_MERGE, DIFF(DIFF_BASE): (0, b"docs/a.md\x00")})
+    add_git(fakebin, {**ON_DIFF_BASE, REVLIST(DIFF_BASE): NO_MERGE, DIFF(DIFF_BASE): (0, b"docs/a.md\x00")})
     verdict, line = run_cli(fakebin, tmp_path, "--reviewed", "", "--diff-base", DIFF_BASE,
                             REVIEW_SKIP_PATHS="*.md")
     assert verdict == "SKIP"
     assert f"the diff base {DIFF_BASE} (no reviewed commit)" in line
-    assert [tuple(call["argv"]) for call in fakebin.calls("git")] == [CAT(DIFF_BASE), REVLIST(DIFF_BASE),
-                                                                      DIFF(DIFF_BASE)]
+    assert [tuple(call["argv"]) for call in fakebin.calls("git")] == ON_DIFF_BASE_CALLS + [REVLIST(DIFF_BASE),
+                                                                                          DIFF(DIFF_BASE)]
 
 
 @pytest.mark.parametrize("instructions, changed, expected", [

@@ -187,15 +187,16 @@ def DIFF(base):
 def add_git(fakebin, changed, merge=None) -> None:
     """Installs a git stand-in for a clone holding REVIEWED and DIFF_BASE, both ancestors as a push makes them.
 
-    It answers decide_skip.py's five calls for those two commits: the
-    rev-list from either one listing merge, or nothing when merge is None,
-    and the diff from either one listing the changed paths; any other call
-    exits 99.
+    It answers decide_skip.py's calls for those two commits: both present
+    and ancestors of HEAD, DIFF_BASE an ancestor of REVIEWED, the rev-list
+    from either one listing merge, or nothing when merge is None, and the
+    diff from either one listing the changed paths; any other call exits 99.
     """
     listed = b"".join(os.fsencode(path) + b"\0" for path in changed)
     merges = b"" if merge is None else merge.encode() + b"\n"
     table = {
-        CAT(REVIEWED): b"", ANCESTOR(REVIEWED): b"", CAT(DIFF_BASE): b"", ANCESTOR(DIFF_BASE, REVIEWED): b"",
+        CAT(REVIEWED): b"", ANCESTOR(REVIEWED): b"", CAT(DIFF_BASE): b"", ANCESTOR(DIFF_BASE): b"",
+        ANCESTOR(DIFF_BASE, REVIEWED): b"",
         REVLIST(REVIEWED): merges, REVLIST(DIFF_BASE): merges,
         DIFF(REVIEWED): listed, DIFF(DIFF_BASE): listed,
     }
@@ -455,8 +456,8 @@ def test_a_docs_only_round_with_a_merge_since_the_reviewed_commit_is_reviewed(ru
     assert len(result.events) == 1
     assert (f"decide_skip.py: REVIEW: merge commit {MERGE} is in the history since the reviewed commit "
             f"{REVIEWED}") in result.stderr_lines()
-    assert result.git_calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE, REVIEWED),
-                                REVLIST(REVIEWED)]
+    assert result.git_calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE),
+                                ANCESTOR(DIFF_BASE, REVIEWED), REVLIST(REVIEWED)]
 
 
 @pytest.mark.parametrize("case, message", [
@@ -559,8 +560,8 @@ def test_every_python_call_is_isolated_with_exactly_these_arguments(run):
 def test_the_recorded_commit_and_the_diff_base_reach_the_skip_decision(run):
     result = run()
     assert reviewed_line(REVIEWED) in result.stderr_lines()
-    assert result.git_calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE, REVIEWED),
-                                REVLIST(REVIEWED), DIFF(REVIEWED)]
+    assert result.git_calls == [CAT(REVIEWED), ANCESTOR(REVIEWED), CAT(DIFF_BASE), ANCESTOR(DIFF_BASE),
+                                ANCESTOR(DIFF_BASE, REVIEWED), REVLIST(REVIEWED), DIFF(REVIEWED)]
     assert [entry["path"].partition("?")[0] for entry in result.gitlab_requests] == [
         "/api/v4/user", f"/api/v4/projects/{PROJECT_ID}/merge_requests/{IID}/notes"]
 
@@ -570,7 +571,7 @@ def test_without_a_record_the_diff_base_decides(run):
     assert result.returncode == 0 and result.events == []  # docs only since the diff base: skipped
     assert reviewed_line("none") in result.stderr_lines()
     assert result.call("decide_skip")["argv"][2:] == ["--reviewed", "", "--diff-base", DIFF_BASE]
-    assert result.git_calls == [CAT(DIFF_BASE), REVLIST(DIFF_BASE), DIFF(DIFF_BASE)]
+    assert result.git_calls == [CAT(DIFF_BASE), ANCESTOR(DIFF_BASE), REVLIST(DIFF_BASE), DIFF(DIFF_BASE)]
 
 
 @pytest.mark.parametrize("event_type", [None, "", "detached"])
