@@ -309,7 +309,7 @@ def test_the_instruction_text_arrives_unevaluated(review, tmp_path):
     marker = tmp_path / "evaluated"
     text = f'Rule "one": $(touch {marker}) and `touch {marker}`; ქართული; \\n stays two characters\n\n'
     e = review(instructions=text).events[0]
-    assert e["instructions"] == text.rstrip("\n")          # only newlines at the very end are dropped
+    assert e["instructions"] == "\n" + text.rstrip("\n")   # trailing newlines dropped, one leading newline (owner, 2026-12-01)
     assert not marker.exists()
 
 
@@ -325,7 +325,7 @@ def test_an_instruction_text_that_would_write_a_file_arrives_unevaluated(review,
     result = review(instructions=text)
     assert [marker.exists() for marker in markers] == [False] * 3
     [event] = result.events
-    assert event["instructions"] == text.rstrip("\n")
+    assert event["instructions"] == "\n" + text.rstrip("\n")
 
 
 def test_the_exit_status_is_pr_agents(review):
@@ -377,7 +377,7 @@ def test_refuses_xtrace(review, how):
 ], ids=["unset", "empty", "REVIEW.md", "./REVIEW.md", "docs/rules.md", "./docs/rules.md"])
 def test_reads_the_instruction_file_as_preflight_does(review, value, expected):
     e = review(env={"REVIEW_INSTRUCTIONS": value}).events[0]
-    assert e["instructions"] == expected.rstrip("\n")
+    assert e["instructions"] == "\n" + expected.rstrip("\n")
 
 
 def test_an_unreadable_instruction_file_stops_before_any_probe(review):

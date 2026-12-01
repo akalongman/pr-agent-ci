@@ -31,7 +31,7 @@
 #      removes ANTHROPIC_API_KEY2 and ANTHROPIC_API_KEY3, so pr-agent can read
 #      one key only, and exports pr-agent's settings, the instruction text
 #      among them, unchanged except that the newlines at its very end are
-#      dropped;
+#      dropped and one newline is put before it (see the export);
 #   7. replaces itself with
 #      `<python> -I -m pr_agent.cli --pr_url=<merge request URL> review`, so
 #      its exit status is pr-agent's.
@@ -125,6 +125,15 @@ export CONFIG__GIT_PROVIDER=gitlab
 export LITELLM__DROP_PARAMS=true
 export PR_REVIEWER__PUBLISH_ERROR_DETAILS=true
 export PR_AGENT_EXTRA_CONFIG_URL="$PR_AGENT_CI_HOME/base.toml"
-export PR_REVIEWER__EXTRA_INSTRUCTIONS="$instructions_text"
+# pr-agent reads its environment through dynaconf, which retypes a value that
+# parses as TOML: a text of true becomes a boolean, a quoted text loses its
+# quotes. pr-agent 0.51.0 also switches dynaconf's directives off when its
+# command line starts (AUTO_CAST_FOR_DYNACONF=false); a release that stopped
+# doing so would let a text starting with @format {env[NAME]} copy a variable,
+# a secret among them, into the instructions. A value that starts with a
+# newline is neither retyped nor evaluated, so the text gets one newline in
+# front. tests/pinned/test_extra_instructions.py holds this against the
+# pinned package.
+export PR_REVIEWER__EXTRA_INSTRUCTIONS=$'\n'"$instructions_text"
 
 exec "$py" -I -m pr_agent.cli --pr_url="${CI_MERGE_REQUEST_PROJECT_URL}/-/merge_requests/${CI_MERGE_REQUEST_IID}" review

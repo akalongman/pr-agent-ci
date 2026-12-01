@@ -595,7 +595,7 @@ def test_the_reviewer_keys_reach_the_review_step(run):
 def test_exports_the_instruction_path_as_preflight_reads_it(run, value, exported, text):
     result = run(env={"REVIEW_INSTRUCTIONS": value})
     assert {call["env"]["REVIEW_INSTRUCTIONS"] for call in result.python_calls} == {exported}
-    assert result.events[0]["instructions"] == text.rstrip("\n")
+    assert result.events[0]["instructions"] == "\n" + text.rstrip("\n")
     assert f"preflight.sh: validated instructions={exported} " in result.stdout
 
 
