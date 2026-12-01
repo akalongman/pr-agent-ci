@@ -64,8 +64,8 @@ output_run_cost = true
 # files stay out of the prompt.
 repo_context_files = []
 # Upstream skips a merge request titled "[Auto] ..." and exits zero having reviewed
-# nothing; the empty list turns the title rule off. The other five ignore lists
-# are empty upstream, which a drift test checks.
+# nothing; the empty list turns the title rule off. The other five ignore lists and
+# the label allowlist include_pr_labels are empty upstream, as a drift test checks.
 ignore_pr_title = []
 
 [pr_reviewer]

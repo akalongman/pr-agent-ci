@@ -40,6 +40,7 @@ def test_every_key_in_base_toml_exists_in_the_installed_defaults():
 
 
 @pytest.mark.parametrize("name", ["ignore_pr_target_branches", "ignore_pr_source_branches",
-                                  "ignore_pr_labels", "ignore_pr_authors", "ignore_repositories"])
+                                  "ignore_pr_labels", "ignore_pr_authors", "ignore_repositories",
+                                  "include_pr_labels"])   # an allowlist: set, it skips every unlabelled merge request
 def test_an_ignore_list_we_do_not_set_is_empty_upstream(name):
     assert installed_defaults()["config"][name] == []
