@@ -24,7 +24,8 @@
 # and sha256 prefix, and the sha256 prefix of each secret, the overflow keys
 # only when set. A prefix confirms that the right value reached the job
 # without printing it. Each refusal writes one line on stderr, starting
-# "preflight.sh: ERROR", and exits 1.
+# "preflight.sh: ERROR", and exits 1; so does a tool it runs (wc, tr,
+# sha256sum) that fails or prints no answer, the line naming the step.
 set -euo pipefail
 
 # Tracing would print the secret values this script reads, so this check
@@ -40,26 +41,29 @@ fail() {
     exit 1
 }
 
+# The two helpers below run inside command substitutions, where a fail would
+# end only the subshell and bash outside POSIX mode turns errexit off. So
+# each returns 1 when its tool fails or prints no answer, and the caller ends
+# the run through fail with a line naming the step, the only error line of
+# the run.
+
 # The first 12 hex digits of the sha256 of standard input. A secret reaches
 # sha256sum on its input, never in its arguments.
 fingerprint() {
     local digest
-    digest="$(sha256sum)" || fail "sha256sum failed"
+    digest="$(sha256sum)" || return 1
     digest="${digest:0:12}"
-    if ! [[ $digest =~ ^[0123456789abcdef]{12}$ ]]; then
-        fail "sha256sum printed no sha256 digest"
-    fi
+    [[ $digest =~ ^[0123456789abcdef]{12}$ ]] || return 1
     printf '%s' "$digest"
 }
 
-# The byte count of a file as wc -c prints it, some versions with padding.
+# The byte count of standard input as wc -c prints it, some versions with
+# padding.
 byte_count() {
     local count
-    count="$(wc -c)" || fail "wc -c failed"
+    count="$(wc -c)" || return 1
     count="${count// /}"
-    if ! [[ $count =~ ^[0123456789]+$ ]]; then
-        fail "wc -c printed no byte count"
-    fi
+    [[ $count =~ ^[0123456789]+$ ]] || return 1
     printf '%s' "$count"
 }
 
@@ -156,31 +160,41 @@ if ((max_bytes > 131038)); then
     fail "REVIEW_INSTRUCTIONS_MAX_BYTES is $max_bytes, above the bound of 131038 bytes: the instruction text reaches pr-agent in one environment variable, and Linux refuses to start a program whose single environment string, name and terminating byte included, passes 131072 bytes"
 fi
 
-instructions_bytes="$(byte_count < "$instructions")"
+instructions_bytes="$(byte_count < "$instructions")" ||
+    fail "could not count the bytes of instruction file $shown with wc -c"
 if ((instructions_bytes > max_bytes)); then
     fail "instruction file $shown is $instructions_bytes bytes, over the cap of $max_bytes bytes; shorten it or raise REVIEW_INSTRUCTIONS_MAX_BYTES"
 fi
 
 # After the size check, so this read is bounded by the cap. A file without a
-# NUL byte keeps its size when NUL bytes are deleted.
-text_bytes="$(tr -d '\000' < "$instructions" | byte_count)"
+# NUL byte keeps its size when NUL bytes are deleted. Under pipefail a
+# failing tr fails the pipeline even when wc -c counts what it got.
+text_bytes="$(tr -d '\000' < "$instructions" | byte_count)" ||
+    fail "could not scan instruction file $shown for NUL bytes with tr -d and wc -c"
 if [[ $text_bytes != "$instructions_bytes" ]]; then
     fail "instruction file $shown holds a NUL byte; it must be text"
 fi
 
-instructions_sha="$(fingerprint < "$instructions")"
+instructions_sha="$(fingerprint < "$instructions")" ||
+    fail "could not take the sha256 prefix of instruction file $shown with sha256sum"
 # All three reviewer keys are CI variables, so ANTHROPIC_API_KEY is no
 # misspelling of ANTHROPIC_API_KEY2, which is all that SC2153 suspects here.
 # shellcheck disable=SC2153
-anthropic_sha="$(printf '%s' "$ANTHROPIC_API_KEY" | fingerprint)"
-gitlab_token_sha="$(printf '%s' "$GITLAB_TOKEN" | fingerprint)"
+anthropic_sha="$(printf '%s' "$ANTHROPIC_API_KEY" | fingerprint)" ||
+    fail "could not take the sha256 prefix of ANTHROPIC_API_KEY with sha256sum"
+gitlab_token_sha="$(printf '%s' "$GITLAB_TOKEN" | fingerprint)" ||
+    fail "could not take the sha256 prefix of GITLAB_TOKEN with sha256sum"
 
 overflow_fields=""
 if [[ -n "${ANTHROPIC_API_KEY2:-}" ]]; then
-    overflow_fields+=" anthropic_key2_sha256=$(printf '%s' "${ANTHROPIC_API_KEY2:-}" | fingerprint)..."
+    key2_sha="$(printf '%s' "${ANTHROPIC_API_KEY2:-}" | fingerprint)" ||
+        fail "could not take the sha256 prefix of ANTHROPIC_API_KEY2 with sha256sum"
+    overflow_fields+=" anthropic_key2_sha256=$key2_sha..."
 fi
 if [[ -n "${ANTHROPIC_API_KEY3:-}" ]]; then
-    overflow_fields+=" anthropic_key3_sha256=$(printf '%s' "${ANTHROPIC_API_KEY3:-}" | fingerprint)..."
+    key3_sha="$(printf '%s' "${ANTHROPIC_API_KEY3:-}" | fingerprint)" ||
+        fail "could not take the sha256 prefix of ANTHROPIC_API_KEY3 with sha256sum"
+    overflow_fields+=" anthropic_key3_sha256=$key3_sha..."
 fi
 
 printf 'preflight.sh: validated instructions=%s instructions_bytes=%s instructions_sha256=%s... anthropic_key_sha256=%s... gitlab_token_sha256=%s...%s\n' \

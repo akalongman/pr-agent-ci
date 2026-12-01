@@ -23,11 +23,13 @@ import ast
 import functools
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -292,6 +294,84 @@ def test_run_probe_raises_when_the_probe_is_not_a_regular_file(tmp_path, capfd, 
     with pytest.raises(FileNotFoundError):
         run_probe(K1, probe)
     assert capfd.readouterr() == ("", "")
+
+
+# ---- run_probe's time limit --------------------------------------------------
+
+# The limit a case passes to stop a hanging probe. It is long enough that the
+# probe has written its pid and its stderr line before it is stopped, even
+# through a delay of the machine (a suspend once froze every process for
+# 3.4 s), and far below the default. The probe hangs for less than the
+# default, so a run_probe that kept the default would still return, late.
+SHORT_LIMIT = 5.0
+HANG_SECONDS = 50
+STARTED_LINE = "x: started, hanging now"
+
+
+def write_hanging_probe(directory: Path) -> tuple[Path, Path]:
+    """Writes a probe that writes its pid to a file, one stderr line, then sleeps HANG_SECONDS; returns (probe, pid file)."""
+    pid_file = directory / "probe-pid"
+    path = directory / "probe_key.py"
+    path.write_text(
+        "import os, sys, time\n"
+        f"with open({str(pid_file)!r}, 'w', encoding='ascii') as pid_file:\n"
+        "    pid_file.write(str(os.getpid()))\n"
+        f"sys.stderr.write({STARTED_LINE + chr(10)!r})\n"
+        "sys.stderr.flush()\n"
+        f"time.sleep({HANG_SECONDS})\n"
+    )
+    return path, pid_file
+
+
+def runs_program(pid: int, path: Path) -> bool:
+    """True when process pid exists and runs path; a pid reused by another program is not it."""
+    try:
+        command_line = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return os.fsencode(str(path)) in command_line.split(b"\0")
+
+
+def shipped_probe_constants() -> dict:
+    """The literal module-level constants of the shipped keychain/probe_key.py, read without running it."""
+    values = {}
+    for node in ast.parse((REPO / "keychain" / "probe_key.py").read_text()).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                values[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                pass
+    return values
+
+
+def test_the_probe_time_limit_is_60_seconds_and_only_a_keyword_changes_it():
+    module = script()
+    assert module.PROBE_TIME_LIMIT_SECONDS == 60
+    parameter = inspect.signature(module.run_probe).parameters["time_limit_seconds"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default == module.PROBE_TIME_LIMIT_SECONDS
+    # Two attempts of the shipped probe's socket timeout and its pause fit, with margin.
+    probe = shipped_probe_constants()
+    assert 2 * probe["DEFAULT_TIMEOUT_SECONDS"] + probe["RETRY_PAUSE_SECONDS"] < module.PROBE_TIME_LIMIT_SECONDS
+    # main() passes no limit, so neither the command line nor the environment sets one.
+    calls = [node for node in ast.walk(ast.parse(SCRIPT.read_text()))
+             if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "run_probe"]
+    assert calls and all(not call.keywords for call in calls)
+
+
+def test_run_probe_stops_a_probe_at_its_time_limit(tmp_path, capfd):
+    probe, pid_file = write_hanging_probe(tmp_path)
+    started = time.monotonic()
+    assert script().run_probe(K1, probe, time_limit_seconds=SHORT_LIMIT) == PROBE_FAILED
+    elapsed = time.monotonic() - started
+    assert elapsed < script().PROBE_TIME_LIMIT_SECONDS / 2, elapsed
+    # What the probe wrote before it was stopped is relayed, then the stop, by name and limit only.
+    assert capfd.readouterr() == (
+        "",
+        f"choose_key.py: probe of ANTHROPIC_API_KEY: {STARTED_LINE}\n"
+        "choose_key.py: probe of ANTHROPIC_API_KEY stopped at its time limit of 5 s\n",
+    )
+    assert not runs_program(int(pid_file.read_text(encoding="ascii")), probe), "the probe is still running"
 
 
 # ---- choose, with a fake probe -----------------------------------------------

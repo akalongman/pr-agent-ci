@@ -159,6 +159,16 @@ def test_downloads_the_archive_of_exactly_that_commit(fakebin):
     assert fakebin.calls("git") == []
 
 
+def test_bounds_the_archive_download_in_time(fakebin):
+    # A stalled transfer fails the job instead of holding it until GitLab's timeout.
+    result = run_bootstrap(fakebin, env={"REVIEWER_REF": GOOD_REF}, archive={"run.sh": "exit 0"})
+    assert result.returncode == 0, result.stderr
+    [call] = fakebin.calls("curl")
+    pairs = list(zip(call["argv"], call["argv"][1:]))
+    assert ("--connect-timeout", "30") in pairs, call["argv"]
+    assert ("--max-time", "300") in pairs, call["argv"]
+
+
 def test_runs_run_sh_from_the_unpacked_commit_and_returns_its_status(fakebin):
     result = run_bootstrap(fakebin, env={"REVIEWER_REF": GOOD_REF},
                            archive={"run.sh": 'test -f "$PR_AGENT_CI_HOME/run.sh" && exit 37'})

@@ -46,8 +46,14 @@ PRIVATE-TOKEN header on the first request; when that answers 401 it goes
 once more as an Authorization bearer header, and the form that worked
 carries every later request. Each request times out after TIMEOUT_SECONDS,
 which urllib applies to the connection and to each read, not to the request
-as a whole. No redirect is followed, because urllib would copy the token
-header onto the redirected request: a 3xx answer ends the run as
+as a whole, so a server sending a byte now and then could hold one request
+for good. The requests together therefore end at DEADLINE_SECONDS, counted
+from the first one: a real-time timer (setitimer, SIGALRM, so the run must
+be in the main thread) interrupts the request in progress, its connection
+is closed, and the run ends as "timeout". The timer is disarmed and the
+previous SIGALRM handler restored before reviewed_commit returns, and no
+thread is started. No redirect is followed, because urllib would copy the
+token header onto the redirected request: a 3xx answer ends the run as
 "http <status>". A proxy named in the environment is honoured, as urllib
 does by default.
 
@@ -60,6 +66,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import sys
 import urllib.error
 import urllib.parse
@@ -79,6 +86,16 @@ VARIABLES = (
 )
 PER_PAGE = 100
 TIMEOUT_SECONDS = 30
+# The longest all requests together may take (module docstring).
+DEADLINE_SECONDS = 120
+
+
+class _DeadlinePassed(BaseException):
+    """Raised by the SIGALRM handler inside the request in progress.
+
+    A BaseException, so no "except Exception" on the way, urllib's or this
+    file's, can take it for a failed request.
+    """
 
 
 class NoRecord(Exception):
@@ -244,8 +261,38 @@ class GitLab:
             page += 1
 
 
-def reviewed_commit(environ):
-    """Return the commit to print, or raise NoRecord with the reason."""
+def within_deadline(seconds, walk):
+    """Return walk(), or raise NoRecord("timeout") when it still runs seconds after the call.
+
+    The SIGALRM handler raises only while walk runs, inside whatever call is
+    in progress, so a late signal after the walk ended changes nothing. The
+    timer is disarmed and the previous handler restored however walk ends.
+    """
+    running = True
+
+    def expire(signum, frame):
+        if running:
+            raise _DeadlinePassed
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        try:
+            return walk()
+        finally:
+            running = False
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    except _DeadlinePassed:
+        raise NoRecord("timeout") from None
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+
+def reviewed_commit(environ, *, deadline_seconds=DEADLINE_SECONDS):
+    """Return the commit to print, or raise NoRecord with the reason.
+
+    deadline_seconds bounds the requests together (module docstring).
+    """
     values = {}
     for name in VARIABLES:
         values[name] = environ.get(name, "")
@@ -258,8 +305,12 @@ def reviewed_commit(environ):
     if scheme not in ("http", "https"):
         raise NoRecord("CI_API_V4_URL not http or https")
     gitlab = GitLab(values["CI_API_V4_URL"], values["GITLAB_TOKEN"])
-    user_id = gitlab.user_id()
-    notes = gitlab.notes(values["CI_MERGE_REQUEST_PROJECT_ID"], values["CI_MERGE_REQUEST_IID"])
+
+    def walk():
+        user_id = gitlab.user_id()
+        return user_id, gitlab.notes(values["CI_MERGE_REQUEST_PROJECT_ID"], values["CI_MERGE_REQUEST_IID"])
+
+    user_id, notes = within_deadline(deadline_seconds, walk)
     commit = find_reviewed_commit(notes, user_id, values["CI_MERGE_REQUEST_TARGET_BRANCH_NAME"])
     if commit is None:
         raise NoRecord("not in the notes")

@@ -15,13 +15,21 @@ import ast
 import datetime
 import functools
 import importlib.util
+import inspect
 import json
 import os
 import re
+import select
+import signal
+import socket
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -558,3 +566,268 @@ def test_cli_never_prints_the_token_or_a_response_body(standin, case):
     for text in ANSWER_TEXTS:
         assert text not in result.stdout, "an answer's text reached stdout"
         assert text not in result.stderr, "an answer's text reached stderr"
+
+
+# ---- the deadline over the whole walk ----------------------------------------
+#
+# tests/standin.py has no slow GitLab answer, so these cases run
+# reviewed_commit() in this process against SlowGitLab, a loopback listener
+# of their own. The deadline is a keyword parameter, so a case passes a short
+# one; main() never does.
+
+SHORT_DEADLINE = 1.0
+# Far below urllib's 30 s per operation, and far above SHORT_DEADLINE.
+ELAPSED_BOUND = 10
+# A trickle sends one byte per TRICKLE_INTERVAL, each read well inside
+# urllib's 30 s, and gives up after TRICKLE_SECONDS, longer than those 30 s,
+# so only a deadline over the whole walk ends it sooner.
+TRICKLE_INTERVAL = 0.2
+TRICKLE_SECONDS = 45
+TRICKLE_LENGTH = 1_000_000
+# A held answer waits HOLD seconds, less than SHORT_DEADLINE, so no single
+# request reaches the deadline while two in a row pass it. The answer to
+# /user arrives HOLD seconds in, leaving the client SHORT_DEADLINE - HOLD to
+# send page 1 before the deadline. Pages past FULL_PAGES answer empty, so a
+# walk without an overall deadline ends, as "not in the notes".
+HOLD = 0.6
+FULL_PAGES = 3
+LISTENER_THREAD = "slow-gitlab"
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def process_request(self, request, client_address):
+        # Named, so a case can tell the listener's threads from any other.
+        threading.Thread(target=self.process_request_thread, args=(request, client_address),
+                         name=LISTENER_THREAD + "-request", daemon=True).start()
+
+
+class SlowGitLab:
+    """A loopback GitLab whose answers come slowly.
+
+    It checks every request as tests/standin.py does: the token as the
+    PRIVATE-TOKEN header or an Authorization bearer header, else 401; GET
+    /api/v4/user and GET of the merge request's notes path, else 404. A
+    refused request is recorded in refused, every request in requests as
+    (method, path). /user answers REVIEWER.
+
+    mode "prompt" answers at once, page 1 holding one record note of
+    REVIEWED. mode "trickle" answers at once, every page 100 comments, except
+    the request slow names: its status line and headers announce a body of
+    TRICKLE_LENGTH bytes, of which one byte follows every TRICKLE_INTERVAL.
+    mode "hold" answers every request after HOLD seconds, pages up to
+    FULL_PAGES with 100 comments and later ones empty.
+
+    client_closed is set when the client closes a connection whose answer is
+    held or trickling.
+    """
+
+    def __init__(self, mode, slow=None):
+        self.mode = mode
+        self.slow = slow
+        self.requests = []
+        self.refused = []
+        self.client_closed = threading.Event()
+        self.stopping = threading.Event()
+        listener = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                listener.answer(self)
+
+        self.server = _Server(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:{}".format(self.server.server_address[1])
+        self.thread = threading.Thread(target=self.server.serve_forever, name=LISTENER_THREAD, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stopping.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    @staticmethod
+    def carries_token(headers):
+        scheme, _, credentials = (headers.get("Authorization") or "").partition(" ")
+        return (scheme.lower() == "bearer" and credentials == TOKEN) or headers.get("PRIVATE-TOKEN") == TOKEN
+
+    def page(self, number):
+        if self.mode == "prompt":
+            return [record_note(1, REVIEW)] if number == 1 else []
+        if self.mode == "hold" and number > FULL_PAGES:
+            return []
+        return comments(100)
+
+    def answer(self, handler):
+        request = ("GET", handler.path)
+        self.requests.append(request)
+        parsed = urllib.parse.urlsplit(handler.path)
+        if not self.carries_token(handler.headers):
+            self.refused.append(request)
+            return self.send_json(handler, 401, {"message": "401 Unauthorized"})
+        if parsed.path == "/api/v4/user":
+            payload = REVIEWER
+        elif parsed.path == NOTES_PATH:
+            payload = self.page(int(urllib.parse.parse_qs(parsed.query).get("page", ["1"])[0]))
+        else:
+            self.refused.append(request)
+            return self.send_json(handler, 404, {"message": "404 Not Found"})
+        if self.mode == "trickle" and request == self.slow:
+            return self.trickle(handler)
+        if self.mode == "hold" and self.client_closes_within(handler, HOLD):
+            return None
+        return self.send_json(handler, 200, payload)
+
+    @staticmethod
+    def send_json(handler, status, payload):
+        body = json.dumps(payload).encode()
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def client_closes_within(self, handler, seconds):
+        """Waits up to seconds for the client to close its end; True, with client_closed set, when it did."""
+        connection = handler.connection
+        ends = time.monotonic() + seconds
+        while not self.stopping.is_set():
+            remaining = ends - time.monotonic()
+            if remaining <= 0:
+                return False
+            readable, _, _ = select.select([connection], [], [], remaining)
+            if not readable:
+                continue
+            try:
+                closed = connection.recv(1, socket.MSG_PEEK) == b""
+            except ConnectionError:
+                closed = True
+            if closed:
+                self.client_closed.set()
+                handler.close_connection = True
+                return True
+            # Bytes after a GET's head are no request this listener serves.
+            self.refused.append(("unexpected bytes", handler.path))
+            handler.close_connection = True
+            return True
+        return False
+
+    def trickle(self, handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(TRICKLE_LENGTH))
+        handler.end_headers()
+        handler.close_connection = True
+        ends = time.monotonic() + TRICKLE_SECONDS
+        while time.monotonic() < ends and not self.stopping.is_set():
+            if self.client_closes_within(handler, TRICKLE_INTERVAL):
+                return
+            try:
+                handler.wfile.write(b" ")
+            except (BrokenPipeError, ConnectionResetError):
+                self.client_closed.set()
+                return
+
+
+@pytest.fixture
+def slow_gitlab(monkeypatch):
+    """A factory: slow_gitlab(mode, slow=None) starts a SlowGitLab, stopped when the test ends.
+
+    It first deletes from os.environ every variable whose lowercased name
+    ends in "_proxy", so the in-process urllib sends to the listener and to
+    no proxy.
+    """
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+    listeners = []
+
+    def make(mode, slow=None):
+        listener = SlowGitLab(mode, slow)
+        listeners.append(listener)
+        return listener
+
+    yield make
+    for listener in listeners:
+        listener.stop()
+
+
+def environ_for(listener):
+    return {
+        "CI_API_V4_URL": listener.url + "/api/v4",
+        "CI_MERGE_REQUEST_PROJECT_ID": str(PROJECT_ID),
+        "CI_MERGE_REQUEST_IID": str(MR_IID),
+        "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": TARGET,
+        "GITLAB_TOKEN": TOKEN,
+    }
+
+
+def disarm_and_restore(handler):
+    """Disarms the real-time timer and puts handler back on SIGALRM; returns (the timer, the handler) found."""
+    found_timer = signal.setitimer(signal.ITIMER_REAL, 0)
+    found_handler = signal.signal(signal.SIGALRM, handler)
+    return found_timer, found_handler
+
+
+def test_the_deadline_is_120_seconds_and_only_a_keyword_changes_it():
+    module = script()
+    assert module.DEADLINE_SECONDS == 120
+    parameter = inspect.signature(module.reviewed_commit).parameters["deadline_seconds"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default == module.DEADLINE_SECONDS
+    # main() passes no deadline, so neither the command line nor the environment sets one.
+    calls = [node for node in ast.walk(ast.parse(SCRIPT.read_text()))
+             if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "reviewed_commit"]
+    assert calls and all(not call.keywords for call in calls)
+
+
+DEADLINE_CASES = {
+    "the user request trickles": ("trickle", USER_REQUEST, [USER_REQUEST]),
+    "a later notes page trickles": ("trickle", notes_request(2), [USER_REQUEST, notes_request(1), notes_request(2)]),
+    "each answer is held for less than the deadline": ("hold", None, [USER_REQUEST, notes_request(1)]),
+}
+
+
+@pytest.mark.parametrize("case", DEADLINE_CASES)
+def test_the_deadline_ends_the_walk_and_leaves_nothing_behind(slow_gitlab, capfd, case):
+    mode, slow, expected_requests = DEADLINE_CASES[case]
+    module = script()
+    threads_before = set(threading.enumerate())
+    handler_before = signal.getsignal(signal.SIGALRM)
+    listener = slow_gitlab(mode, slow)
+    started = time.monotonic()
+    with pytest.raises(module.NoRecord) as raised:
+        module.reviewed_commit(environ_for(listener), deadline_seconds=SHORT_DEADLINE)
+    elapsed = time.monotonic() - started
+    found_timer, found_handler = disarm_and_restore(handler_before)
+    assert raised.value.reason == "timeout"
+    assert elapsed < ELAPSED_BOUND, elapsed
+    assert capfd.readouterr() == ("", "")
+    # The request in progress was ended by the client closing its connection.
+    assert listener.client_closed.wait(ELAPSED_BOUND), "the listener never saw the client close"
+    assert found_timer == (0.0, 0.0), "a timer was left armed"
+    assert found_handler == handler_before, "the SIGALRM handler was left changed"
+    assert [thread for thread in threading.enumerate()
+            if thread not in threads_before and not thread.name.startswith(LISTENER_THREAD)] == []
+    assert listener.refused == []
+    assert listener.requests == expected_requests
+
+
+def test_a_walk_inside_the_deadline_leaves_no_timer_or_handler_behind(slow_gitlab, capfd):
+    listener = slow_gitlab("prompt")
+    handler_before = signal.getsignal(signal.SIGALRM)
+    try:
+        commit = script().reviewed_commit(environ_for(listener))
+    finally:
+        found_timer, found_handler = disarm_and_restore(handler_before)
+    assert commit == REVIEWED
+    assert found_timer == (0.0, 0.0), "a timer was left armed"
+    assert found_handler == handler_before, "the SIGALRM handler was left changed"
+    assert listener.requests == [USER_REQUEST, notes_request(1)] and listener.refused == []
+    assert capfd.readouterr() == ("", "")

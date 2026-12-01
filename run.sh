@@ -14,15 +14,18 @@
 #      empty or unset, one leading ./ dropped);
 #   4. runs preflight.sh, the gate;
 #   5. decides whether the round needs a model review, unless
-#      CI_MERGE_REQUEST_EVENT_TYPE is set to something other than detached:
-#      a merged results or merge train pipeline checks out a synthetic merge
-#      commit, so its round is reviewed. skip/reviewed_commit.py reads the
-#      commit pr-agent last reviewed cleanly and skip/decide_skip.py compares
-#      the push with it; a skipped round ends here;
+#      REVIEW_SKIP_PATHS holds no pattern (unset, empty, or only spaces,
+#      tabs, newlines, carriage returns, vertical tabs and form feeds), when
+#      no skip is possible, or CI_MERGE_REQUEST_EVENT_TYPE is set to
+#      something other than detached: a merged results or merge train
+#      pipeline checks out a synthetic merge commit, so its round is
+#      reviewed. skip/reviewed_commit.py reads the commit pr-agent last
+#      reviewed cleanly and skip/decide_skip.py compares the push with it; a
+#      skipped round ends here;
 #   6. creates a virtual environment in PR_AGENT_CI_HOME/.venv and installs
 #      requirements.txt into it with hash checking and prebuilt packages
 #      only, the reviewer keys and the forge token removed from the
-#      installer's environment;
+#      environment of both steps;
 #   7. hands over to review.sh with that environment's Python.
 #
 # Every Python process runs in isolated mode (-I), so neither the checkout
@@ -79,37 +82,49 @@ if ! bash "$PR_AGENT_CI_HOME/preflight.sh"; then
     exit 1
 fi
 
-# Command substitution drops every newline at the end of an answer. The dot,
-# printed only after a run that exited 0, keeps them, so an answer counts
-# only when it is exactly one line, its newline included, from a clean exit.
-case "${CI_MERGE_REQUEST_EVENT_TYPE:-}" in
-    "" | detached)
-        answer="$(python3 -I "$PR_AGENT_CI_HOME/skip/reviewed_commit.py" && printf .)" || answer=""
-        reviewed="${answer%$'\n.'}"
-        # The hex digits are listed, since a bracket range follows the locale.
-        if ! [[ $reviewed =~ ^[0123456789abcdef]{7,64}$ ]]; then
-            reviewed=""
-        fi
-        printf 'run.sh: reviewed commit: %s\n' "${reviewed:-none}" >&2
-        answer="$(python3 -I "$PR_AGENT_CI_HOME/skip/decide_skip.py" \
-            --reviewed "$reviewed" --diff-base "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" && printf .)" || answer=""
-        if [[ $answer == $'SKIP\n.' ]]; then
-            exit 0
-        fi
-        ;;
-    *)
-        printf -v shown '%q' "$CI_MERGE_REQUEST_EVENT_TYPE"
-        printf 'run.sh: no skip decision in a %s pipeline, since only a detached one checks out the pushed commit; the round is reviewed\n' \
-            "$shown" >&2
-        ;;
-esac
+# With no pattern no push can be skipped, so neither skip script runs and
+# the notes are not read. The blank characters are listed, so no locale
+# decides what counts as one; a space outside the list reaches
+# decide_skip.py, which then finds no pattern and reviews.
+if [[ ${REVIEW_SKIP_PATHS:-} != *[!$' \t\n\r\v\f']* ]]; then
+    printf 'run.sh: no skip paths; the round is reviewed\n' >&2
+else
+    # Command substitution drops every newline at the end of an answer. The
+    # dot, printed only after a run that exited 0, keeps them, so an answer
+    # counts only when it is exactly one line, its newline included, from a
+    # clean exit.
+    case "${CI_MERGE_REQUEST_EVENT_TYPE:-}" in
+        "" | detached)
+            answer="$(python3 -I "$PR_AGENT_CI_HOME/skip/reviewed_commit.py" && printf .)" || answer=""
+            reviewed="${answer%$'\n.'}"
+            # The hex digits are listed, since a bracket range follows the locale.
+            if ! [[ $reviewed =~ ^[0123456789abcdef]{7,64}$ ]]; then
+                reviewed=""
+            fi
+            printf 'run.sh: reviewed commit: %s\n' "${reviewed:-none}" >&2
+            answer="$(python3 -I "$PR_AGENT_CI_HOME/skip/decide_skip.py" \
+                --reviewed "$reviewed" --diff-base "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" && printf .)" || answer=""
+            if [[ $answer == $'SKIP\n.' ]]; then
+                exit 0
+            fi
+            ;;
+        *)
+            printf -v shown '%q' "${CI_MERGE_REQUEST_EVENT_TYPE:-}"
+            printf 'run.sh: no skip decision in a %s pipeline, since only a detached one checks out the pushed commit; the round is reviewed\n' \
+                "$shown" >&2
+            ;;
+    esac
+fi
 
-if ! python3 -I -m venv "$PR_AGENT_CI_HOME/.venv"; then
+# Neither step gets the reviewer keys or the forge token: python3 -I -m venv
+# runs ensurepip in a child Python that is not isolated and inherits this
+# environment, so the venv step needs the same care as the install.
+if ! env -u ANTHROPIC_API_KEY -u ANTHROPIC_API_KEY2 -u ANTHROPIC_API_KEY3 -u GITLAB_TOKEN \
+    python3 -I -m venv "$PR_AGENT_CI_HOME/.venv"; then
     fail "could not create the virtual environment PR_AGENT_CI_HOME/.venv"
 fi
-# The installer gets neither the reviewer keys nor the forge token. Prebuilt
-# packages only: a source build would pull build tools that no hash covers.
-# pip's --quiet is a general option, so it goes before the subcommand.
+# Prebuilt packages only: a source build would pull build tools that no hash
+# covers. pip's --quiet is a general option, so it goes before the subcommand.
 if ! env -u ANTHROPIC_API_KEY -u ANTHROPIC_API_KEY2 -u ANTHROPIC_API_KEY3 -u GITLAB_TOKEN \
     "$PR_AGENT_CI_HOME/.venv/bin/python" -I -m pip --quiet install --require-hashes --only-binary :all: \
     -r "$PR_AGENT_CI_HOME/requirements.txt"; then

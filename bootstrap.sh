@@ -50,7 +50,10 @@ main() {
     work_dir="$(mktemp -d)"
     trap 'rm -rf -- "$work_dir"' EXIT
 
-    curl -fsSL -o "$work_dir/archive.tar.gz" "https://codeload.github.com/akalongman/pr-agent-ci/tar.gz/$ref"
+    # Both limits fail a stalled transfer instead of holding the job until
+    # GitLab's own timeout ends it.
+    curl -fsSL --connect-timeout 30 --max-time 300 -o "$work_dir/archive.tar.gz" \
+        "https://codeload.github.com/akalongman/pr-agent-ci/tar.gz/$ref"
     # GitHub names the archive's top directory; its name is not relied on.
     mkdir "$work_dir/src"
     tar -xzf "$work_dir/archive.tar.gz" -C "$work_dir/src" --strip-components=1

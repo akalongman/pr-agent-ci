@@ -417,7 +417,7 @@ def reviewed_line(commit: str) -> str:
 
 
 def test_a_normal_round_installs_then_reviews(run):
-    result = run(changed=["app/Models/User.php"])
+    result = run(skip_paths="*.md", changed=["app/Models/User.php"])
     assert result.returncode == 0, result.stderr
     assert [c["kind"] for c in result.python_calls] == ["reviewed_commit", "decide_skip", "venv", "pip", "version",
                                                         "choose_key", "review"]
@@ -438,6 +438,14 @@ def test_pip_installs_the_downloaded_requirements_with_hashes_and_wheels_only(ru
 def test_pip_runs_without_the_secrets(run):
     pip = run(changed=["a.php"]).call("pip")
     assert not any(pip["env"][n] for n in ["ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY2", "ANTHROPIC_API_KEY3", "GITLAB_TOKEN"])
+
+
+def test_the_venv_step_runs_without_the_secrets(run):
+    # python3 -I -m venv starts ensurepip as a child that is not isolated, so
+    # the step gets the installer's environment.
+    venv = run(changed=["a.php"]).call("venv")
+    names = ["ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY2", "ANTHROPIC_API_KEY3", "GITLAB_TOKEN"]
+    assert {name: venv["env"][name] for name in names} == dict.fromkeys(names)
 
 
 def test_a_docs_only_round_is_skipped_before_any_install_probe_or_review(run):
@@ -579,6 +587,50 @@ def test_the_skip_decision_runs_in_a_detached_pipeline(run, event_type):
     result = run(env={"CI_MERGE_REQUEST_EVENT_TYPE": event_type}, changed=["README.md"])
     assert result.returncode == 0 and result.events == []
     assert result.kinds() == ["reviewed_commit", "decide_skip"]
+
+
+NO_SKIP_PATHS_LINE = "run.sh: no skip paths; the round is reviewed"
+# Blank: only the six characters run.sh lists, each of them.
+BLANK = " \t\n\r\v\f"
+
+
+@pytest.mark.parametrize("event_type", ["detached", "merged_result"])
+@pytest.mark.parametrize("skip_paths", [None, "", BLANK], ids=["unset", "empty", "blank"])
+def test_without_skip_paths_no_skip_script_runs(run, skip_paths, event_type):
+    # A docs-only push, so only the missing patterns can explain the review.
+    env = {"CI_MERGE_REQUEST_EVENT_TYPE": event_type}
+    if skip_paths is None:
+        env["REVIEW_SKIP_PATHS"] = None
+    result = run(skip_paths="" if skip_paths is None else skip_paths, env=env, changed=["README.md"])
+    assert result.returncode == 0, result.stderr
+    assert result.kinds() == ["venv", "pip", "version", "choose_key", "review"]
+    assert len(result.events) == 1
+    assert result.git_calls == [] and result.gitlab_requests == []
+    # The line comes before the pipeline type is looked at, so no other line of the skip step follows.
+    assert NO_SKIP_PATHS_LINE in result.stderr_lines()
+    assert not any(line.startswith("run.sh: no skip decision") for line in result.stderr_lines())
+
+
+def test_a_space_outside_the_listed_six_leaves_the_decision_to_the_skip_scripts(run):
+    # EM SPACE is a space to a locale's character class and to Python's
+    # str.split(), not to run.sh, so the skip scripts run and decide_skip.py,
+    # finding no pattern, reviews the round.
+    result = run(skip_paths=" ", env={"LC_ALL": "C.UTF-8"}, changed=["README.md"])
+    assert result.returncode == 0, result.stderr
+    assert result.kinds() == ["reviewed_commit", "decide_skip", "venv", "pip", "version", "choose_key", "review"]
+    assert NO_SKIP_PATHS_LINE not in result.stderr_lines()
+    assert "decide_skip.py: REVIEW: REVIEW_SKIP_PATHS is empty" in result.stderr_lines()
+
+
+def test_reads_the_event_type_only_as_an_optional_variable():
+    # Every expansion of the variable outside a comment is ${NAME:-}, so an
+    # unset variable never meets set -u. Comment lines may name it bare.
+    name = "CI_MERGE_REQUEST_EVENT_TYPE"
+    code = "\n".join(line for line in (REPO / "run.sh").read_text().splitlines()
+                     if not line.lstrip().startswith("#"))
+    assert code.count(name) > 0
+    assert code.count(name) == code.count("${" + name + ":-}"), [
+        line for line in code.splitlines() if name in line and "${" + name + ":-}" not in line]
 
 
 def test_the_exit_status_is_review_shs(run):

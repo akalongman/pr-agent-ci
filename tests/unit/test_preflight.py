@@ -52,9 +52,14 @@ class Project:
     fakebin: object  # the fakebin fixture of conftest.py
 
 
-@pytest.fixture
-def project(fakebin, tmp_path):
-    """A checkout holding REVIEW.md and the paths the refusal tests name."""
+def make_project(fakebin, tmp_path, standins=None) -> Project:
+    """A checkout holding REVIEW.md and the paths the refusal tests name, with the tools on PATH.
+
+    standins maps a tool of PASSED_THROUGH to the script of its stand-in, in
+    place of the one that runs the real tool, or to None to leave the tool
+    off PATH altogether.
+    """
+    standins = standins or {}
     root = tmp_path / "project"
     root.mkdir()
     (root / "REVIEW.md").write_bytes(TEXT.encode())
@@ -69,10 +74,18 @@ def project(fakebin, tmp_path):
     # Outside the checkout and present, so only the .. refuses it.
     (tmp_path / "outside.md").write_bytes(RULES.encode())
     for tool in PASSED_THROUGH:
-        fakebin.add(tool, f'exec {shlex.quote(fakebin.real(tool))} "$@"')
+        script = standins.get(tool, f'exec {shlex.quote(fakebin.real(tool))} "$@"')
+        if script is not None:
+            fakebin.add(tool, script)
     for tool in NEVER_CALLED:
         fakebin.add(tool)
     return Project(root, fakebin)
+
+
+@pytest.fixture
+def project(fakebin, tmp_path):
+    """A checkout holding REVIEW.md and the paths the refusal tests name."""
+    return make_project(fakebin, tmp_path)
 
 
 def run_preflight(project, env, *, bash_options=()):
@@ -387,3 +400,85 @@ def test_checks_in_the_order_of_the_gate(project):
             assert expected in line
     env["REVIEW_INSTRUCTIONS"] = "docs/rules.md"
     assert_passes(run_preflight(project, env), validated_line("docs/rules.md", RULES.encode(), env))
+
+
+# ---- a tool that fails -------------------------------------------------------
+
+NUL_SCAN = "preflight.sh: ERROR could not scan instruction file REVIEW.md for NUL bytes with tr -d and wc -c"
+BYTE_COUNT = "preflight.sh: ERROR could not count the bytes of instruction file REVIEW.md with wc -c"
+FILE_PREFIX = "preflight.sh: ERROR could not take the sha256 prefix of instruction file REVIEW.md with sha256sum"
+
+
+def secret_prefix(name: str) -> str:
+    return f"preflight.sh: ERROR could not take the sha256 prefix of {name} with sha256sum"
+
+
+# (tool, the call of it that goes wrong, how, the one error line). With
+# FULL_ENV the script calls wc for the size check and then in the NUL scan,
+# tr once in the NUL scan, and sha256sum for the instruction file, then
+# ANTHROPIC_API_KEY, GITLAB_TOKEN, ANTHROPIC_API_KEY2 and ANTHROPIC_API_KEY3.
+# A call of None leaves the tool off PATH.
+FAILING_TOOLS = {
+    "tr fails in the NUL scan": ("tr", 1, "fails", NUL_SCAN),
+    "tr is missing": ("tr", None, None, NUL_SCAN),
+    "wc fails in the size check": ("wc", 1, "fails", BYTE_COUNT),
+    "wc prints no count in the size check": ("wc", 1, "garbage", BYTE_COUNT),
+    "wc fails in the NUL scan": ("wc", 2, "fails", NUL_SCAN),
+    "sha256sum fails on the instruction file": ("sha256sum", 1, "fails", FILE_PREFIX),
+    "sha256sum fails on ANTHROPIC_API_KEY": ("sha256sum", 2, "fails", secret_prefix("ANTHROPIC_API_KEY")),
+    "sha256sum fails on GITLAB_TOKEN": ("sha256sum", 3, "fails", secret_prefix("GITLAB_TOKEN")),
+    "sha256sum prints no digest on GITLAB_TOKEN": ("sha256sum", 3, "garbage", secret_prefix("GITLAB_TOKEN")),
+    "sha256sum fails on ANTHROPIC_API_KEY2": ("sha256sum", 4, "fails", secret_prefix("ANTHROPIC_API_KEY2")),
+    "sha256sum fails on ANTHROPIC_API_KEY3": ("sha256sum", 5, "fails", secret_prefix("ANTHROPIC_API_KEY3")),
+}
+
+
+def failing_standin(fakebin, counter: Path, tool: str, call: int, how: str) -> str:
+    """The script of a stand-in that runs the real tool, except on its call-th call.
+
+    That call reads its whole input, then either writes a line on stderr and
+    exits 1 (how "fails") or prints a line that is no answer of the tool and
+    exits 0 (how "garbage"). counter is the file that counts the calls.
+    """
+    quoted = shlex.quote(str(counter))
+    if how == "fails":
+        answer = f"printf '%s: failing on purpose\\n' {shlex.quote(tool)} >&2\n    exit 1"
+    else:
+        answer = "printf 'not an answer\\n'\n    exit 0"
+    return f"""\
+count=0
+if [ -f {quoted} ]; then
+    read -r count < {quoted}
+fi
+count=$((count + 1))
+printf '%s\\n' "$count" > {quoted}
+if [ "$count" -eq {call} ]; then
+    {shlex.quote(fakebin.real("cat"))} > /dev/null
+    {answer}
+fi
+exec {shlex.quote(fakebin.real(tool))} "$@"
+"""
+
+
+@pytest.mark.parametrize("case", FAILING_TOOLS)
+def test_a_failing_tool_ends_the_run_with_one_error_line_naming_the_step(fakebin, tmp_path, case):
+    tool, call, how, expected = FAILING_TOOLS[case]
+    script = None if call is None else failing_standin(fakebin, tmp_path / f"{tool}-calls", tool, call, how)
+    project = make_project(fakebin, tmp_path, {tool: script})
+    result = run_preflight(project, FULL_ENV)
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == ""
+    # The tool's own complaint may come first; the refusal is the one error line, and the last line.
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if line.startswith("preflight.sh: ERROR")] == [expected], result.stderr
+    assert lines[-1] == expected
+    if call is not None:
+        # The run stopped at the call that went wrong, so the step named is the one the case plans.
+        assert len(project.fakebin.calls(tool)) == call
+    for secret in SECRETS:
+        assert secret not in result.stdout
+        assert secret not in result.stderr
+        for name in PASSED_THROUGH + NEVER_CALLED:
+            if name in project.fakebin:
+                for recorded in project.fakebin.calls(name):
+                    assert not any(secret in arg for arg in recorded["argv"]), (name, recorded["argv"])

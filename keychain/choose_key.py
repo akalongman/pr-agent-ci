@@ -36,8 +36,9 @@ Stderr carries, in this order, each line the probes wrote on their stderr
 
     choose_key.py: probe of <VARIABLE_NAME>: <line>
 
-and one selection line, which names the role, the first 12 hex digits of
-the sha256 of the chosen key (computed over the variable's bytes, as
+after the lines of a probe stopped at its time limit the stop line (below),
+and one selection line, which names the role, the first 12 hex digits of the
+sha256 of the chosen key (computed over the variable's bytes, as
 preflight.sh computes its fingerprints, so the two lines compare), and the
 role and class of every key the walk reached, on one line:
 
@@ -54,6 +55,16 @@ A probe's class is taken only when the probe exits 0 and its stdout is
 exactly one ASCII line that CLASS_RE matches whole, followed by one newline;
 anything else is PROBE_FAILED, an inconclusive class. So the selection line
 holds only the class grammar's fixed words, never provider text or a key.
+
+A probe still running after PROBE_TIME_LIMIT_SECONDS is killed and its
+class is PROBE_FAILED. What it wrote on stderr so far is relayed as above,
+then one line names the variable and the limit, never a key:
+
+    choose_key.py: probe of <VARIABLE_NAME> stopped at its time limit of 60 s
+
+The probe bounds each socket operation, not its whole run, so without this
+limit a peer that sends a byte now and then could hold the key choice until
+the job's own timeout, and the merge request would get no failure notice.
 
 An unexpected error, a missing probe_key.py included, prints
 ANTHROPIC_API_KEY and one stderr line naming the error's class, never its
@@ -77,6 +88,9 @@ PROBE_FAILED = "inconclusive probe failed"
 NOT_CONFIGURED = "not configured"
 NOT_PROBED = "not probed"
 PROBE_FILE = "probe_key.py"
+# The longest one probe may run: two attempts of probe_key.py's 20-second
+# socket timeout, its 5-second pause before the retry, and margin.
+PROBE_TIME_LIMIT_SECONDS = 60
 # The class lines probe_key.py prints (its module docstring): usable;
 # rejected; exhausted with the scope organization, workspace or tier and an
 # optional resume instant, or with credits or billing, which never state
@@ -99,7 +113,7 @@ class Choice:
     classes: tuple[str, ...]   # one per role: a class line, NOT_CONFIGURED or NOT_PROBED
 
 
-def run_probe(variable: str, probe_path: Path) -> str:
+def run_probe(variable: str, probe_path: Path, *, time_limit_seconds: float = PROBE_TIME_LIMIT_SECONDS) -> str:
     """Return the class of the key the variable holds, as probe_path prints it, or PROBE_FAILED.
 
     Raises FileNotFoundError when probe_path is not a regular file, a
@@ -108,7 +122,9 @@ def run_probe(variable: str, probe_path: Path) -> str:
     stderr that does not print it, since a mistaken call may pass the key
     itself, and PROBE_FAILED. The probe's stderr is captured and each of its
     lines relayed once the probe returned (module docstring); its stdout
-    never reaches this process's.
+    never reaches this process's. A probe still running after
+    time_limit_seconds is killed, its stderr so far relayed, one line names
+    the stop, and the class is PROBE_FAILED (module docstring).
     """
     if not probe_path.is_file():
         raise FileNotFoundError(f"the reviewer key probe is not a regular file: {probe_path}")
@@ -119,15 +135,18 @@ def run_probe(variable: str, probe_path: Path) -> str:
             file=sys.stderr,
         )
         return PROBE_FAILED
-    completed = subprocess.run(
-        [sys.executable, "-I", str(probe_path), variable],
-        stdin=subprocess.DEVNULL, capture_output=True, check=False,
-    )
-    lines = completed.stderr.decode("utf-8", errors="backslashreplace").split("\n")
-    if lines[-1] == "":
-        lines.pop()
-    for line in lines:
-        print(f"choose_key.py: probe of {variable}: {line}", file=sys.stderr)
+    try:
+        # On expiry subprocess.run kills the probe and waits for it before it raises.
+        completed = subprocess.run(
+            [sys.executable, "-I", str(probe_path), variable],
+            stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=time_limit_seconds,
+        )
+    except subprocess.TimeoutExpired as expired:
+        _relay(variable, expired.stderr or b"")
+        print(f"choose_key.py: probe of {variable} stopped at its time limit of {time_limit_seconds:g} s",
+              file=sys.stderr)
+        return PROBE_FAILED
+    _relay(variable, completed.stderr)
     if completed.returncode != 0:
         return PROBE_FAILED
     try:
@@ -138,6 +157,15 @@ def run_probe(variable: str, probe_path: Path) -> str:
     if newline != "\n" or rest or not CLASS_RE.fullmatch(line):
         return PROBE_FAILED
     return line
+
+
+def _relay(variable: str, stderr: bytes) -> None:
+    """Write each line of a probe's stderr on this process's stderr, prefixed with the variable name."""
+    lines = stderr.decode("utf-8", errors="backslashreplace").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    for line in lines:
+        print(f"choose_key.py: probe of {variable}: {line}", file=sys.stderr)
 
 
 def choose(probe: Callable[[str], str], environ: Mapping[str, str]) -> Choice:
