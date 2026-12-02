@@ -17,8 +17,8 @@ were read on 2026-12-01.
 A project `shop` on `gitlab.example.com` keeps its review rules in
 `docs/review-rules.md`, and its `docs/` directory holds only prose that needs
 no model review. It sets two CI/CD variables in its settings,
-`ANTHROPIC_API_KEY` and `GITLAB_TOKEN`, and adds the job of the next section
-with these variables:
+`ANTHROPIC_API_KEY` and `GITLAB_TOKEN`, as "Saving the secrets" describes,
+and adds the job of the next section with these variables:
 
 ```yaml
   variables:
@@ -125,7 +125,7 @@ The table uses three kinds:
 - **secret**: a CI/CD variable set in the settings of the project or a group
   above it, never written into the job file (see "Secrets and logs"), and
   saved with **Protect variable** cleared, which GitLab's form may select
-  (see "What the pin protects");
+  (see "Saving the secrets");
 - **file**: a file in the repository.
 
 | Name | Kind | Required | Meaning |
@@ -208,6 +208,39 @@ terminating byte leave 131038 bytes for the text. A larger cap would let the
 job fail at the start of pr-agent, with no notice on the merge request, so
 the pre-flight refuses it.
 
+### Saving the secrets
+
+GitLab's form protects a new CI/CD variable by default: it selects
+**Protect variable** while the instance setting "Protect CI/CD variables by
+default" is on, and GitLab's source gives that setting the default `true`
+(step 1 of "Forcing a review" cites both). Keys and a token saved as the
+form opens are then protected, so they never reach a merge request pipeline
+whose source branch is not protected
+([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
+In such a pipeline the pre-flight stops at the first required variable it
+misses, which is the primary key when all of them are protected:
+
+```
+preflight.sh: ERROR required env var ANTHROPIC_API_KEY is empty or unset
+```
+
+An overflow key saved protected is unset in such a pipeline, and the key
+choice passes over an unset key. So when adding `ANTHROPIC_API_KEY`,
+`ANTHROPIC_API_KEY2`, `ANTHROPIC_API_KEY3` and `GITLAB_TOKEN`, clear
+**Protect variable** on each. That exposes them to every pipeline of the
+project, those of any branch included: whoever can push a branch can change
+the job on it and run any code with them, the boundary "What the pin protects"
+describes (design, section 5.11). It also exposes them to the code of a merge
+request from a fork when a member of the project runs that merge request's
+pipeline in the project, where it uses the project's CI/CD variables. GitLab
+warns that fork merge requests "can contain malicious code that tries to
+steal secrets in the parent project when the pipeline runs, even before
+merge"
+([run pipelines in the parent project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#run-pipelines-in-the-parent-project));
+a protected variable never reaches them: "Merge request pipelines from
+forked repositories cannot access these protected resources"
+([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
+
 ## What the runner needs
 
 - **Programs**: bash, and on `PATH` curl, tar, gzip, git, mktemp, sha256sum
@@ -235,10 +268,10 @@ the pre-flight refuses it.
   (`TMPDIR`) after a cancelled review.
 - **Network**: `raw.githubusercontent.com` (the job's first line),
   `codeload.github.com` (the archive `bootstrap.sh` fetches), the package
-  index pip uses (PyPI unless the runner configures another: `pypi.org`,
-  and `files.pythonhosted.org`, where pip downloads PyPI's package files
-  from), `api.anthropic.com` (the key probe and the review) and the GitLab
-  instance's API.
+  index pip uses (PyPI unless the runner configures another index; PyPI's
+  hosts are `pypi.org` and, for the package files,
+  `files.pythonhosted.org`), `api.anthropic.com` (the key probe and the
+  review) and the GitLab instance's API.
 - **GitLab's own checkout of the pushed commit**. The skip compares commits
   with `HEAD` of the checkout, which must be the commit the pipeline is for
   (`CI_COMMIT_SHA`). Do not set `GIT_STRATEGY` to `none`, which reuses the
@@ -274,7 +307,11 @@ runner is not supported: the scripts are bash.
   fork's own CI/CD variables
   ([forked projects](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#use-with-forked-projects)),
   so without keys there the pre-flight fails with `preflight.sh: ERROR
-  required env var ANTHROPIC_API_KEY is empty or unset`.
+  required env var ANTHROPIC_API_KEY is empty or unset`. A member of the
+  project can instead run a fork merge request's pipeline in the project
+  itself, with the project's CI/CD variables
+  ([run pipelines in the parent project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#run-pipelines-in-the-parent-project));
+  what that exposes is under "Saving the secrets".
 
 ## The reviewer keys
 
@@ -448,10 +485,11 @@ The skip and pr-agent's own unchanged check can each end a round without a
 review; the job log says which. To review anyway:
 
 1. **When the skip ends the round** (the log says `decide_skip.py: SKIP`),
-   give `REVIEW_SKIP_PATHS` the value `/` for one run. That is a pattern
-   no path matches: a pattern must match a whole path as git lists it from
-   the repository root (see "How a round is decided"), and no such path is
-   `/`. A Maintainer sets it without a commit, as a project CI/CD variable
+   give `REVIEW_SKIP_PATHS` the value `/` until a round is reviewed. That
+   is a pattern no path matches: a pattern must match a whole path as git
+   lists it from the repository root (see "How a round is decided"), and no
+   such path is `/`. A Maintainer sets it without a commit, as a project
+   CI/CD variable
    ([for a project](https://docs.gitlab.com/ci/variables/#for-a-project):
    "You must be a project member with the Maintainer role"):
 
@@ -484,11 +522,10 @@ review; the job log says which. To review anyway:
    ([variable precedence](https://docs.gitlab.com/ci/variables/#cicd-variable-precedence)).
    Then start a new merge request pipeline, which GitLab runs when you "Go
    to the Pipelines tab in a merge request and select Run pipeline"
-   ([merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/)),
-   and delete the variable afterwards. While it exists, no merge request
-   pipeline of the project skips anything. The new job's log shows that the
-   value took effect with a line of this form, naming the first changed
-   path and the same base as the `SKIP` line before it:
+   ([merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/)).
+   The new job's log shows that the value took effect with a line of this
+   form, naming the first changed path and the same base as the `SKIP` line
+   before it:
 
    ```
    decide_skip.py: REVIEW: docs/cart.md changed since the reviewed commit <hash> and matches no REVIEW_SKIP_PATHS pattern
@@ -499,11 +536,16 @@ review; the job log says which. To review anyway:
    **Protect variable**, and start a new merge request pipeline as above,
    rather than retrying the job. GitLab's documentation says a retried job
    "runs with the same parameters and variables as the original job"
-   ([retry jobs](https://docs.gitlab.com/ci/jobs/#retry-jobs)). The `SKIP`
-   line itself ends with this method in short: "to force a review, set
-   REVIEW_SKIP_PATHS to / for one run; only if pr-agent's own unchanged
-   check then ends the round, also delete the reviewer's hidden record note
-   on the merge request". The second half is step 2.
+   ([retry jobs](https://docs.gitlab.com/ci/jobs/#retry-jobs)). If
+   pr-agent's own unchanged check ends the round instead of a review,
+   delete the record note as step 2 describes and start one more merge
+   request pipeline, with the variable still set. Delete the variable once
+   a round has been reviewed: while it exists, no merge request pipeline of
+   the project skips anything. The `SKIP` line itself ends with this method
+   in short: "to force a review, set REVIEW_SKIP_PATHS to / (one slash)
+   until a round is reviewed: run a new merge request pipeline, and if
+   pr-agent's own unchanged check ends that round, delete the reviewer's
+   hidden record note and run another". The second half is step 2.
 2. **When pr-agent's unchanged check ends the round** (the merge request is
    unchanged since its last clean review), delete the reviewer's record
    note, which is what that check reads. Its body holds
@@ -552,10 +594,11 @@ review; the job log says which. To review anyway:
    The token goes to curl on its standard input (`-H @-`), never in its
    arguments. This recipe has not been run in a trial yet; if GitLab
    refuses the request, `-f` makes curl fail with error code 22 instead of
-   printing the answer. Then run a new pipeline for the merge request.
-   Without a record the skip falls back to the merge request's diff base
-   as well, so a merge request with code anywhere in its diff is not
-   skipped, while a docs-only one then needs step 1 too.
+   printing the answer. Then run a new pipeline for the merge request, with
+   the variable of step 1 still set when step 1 led here. Without a record
+   the skip falls back to the merge request's diff base as well, so a merge
+   request with code anywhere in its diff is not skipped, while a docs-only
+   one needs that variable set.
 
 ## What the pin protects
 
@@ -589,35 +632,8 @@ and a merge request pipeline reaches one only when both its source and
 target branches are protected and the project allows it
 ([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
 
-GitLab's form protects a new CI/CD variable by default: it selects
-**Protect variable** while the instance setting "Protect CI/CD variables by
-default" is on, and GitLab's source gives that setting the default `true`
-(step 1 of "Forcing a review" cites both). Keys and a token saved as the
-form opens are then protected, so they never reach a merge request pipeline
-whose source branch is not protected. In such a pipeline the pre-flight
-stops at the first required variable it misses, which is the primary key
-when all of them are protected:
-
-```
-preflight.sh: ERROR required env var ANTHROPIC_API_KEY is empty or unset
-```
-
-An overflow key saved protected is unset in such a pipeline, and the key
-choice passes over an unset key. So when adding `ANTHROPIC_API_KEY`,
-`ANTHROPIC_API_KEY2`, `ANTHROPIC_API_KEY3` and `GITLAB_TOKEN`, clear
-**Protect variable** on each. That exposes them to every pipeline of the
-project, those of any branch included: whoever can push a branch can change
-the job on it and run any code with them, the boundary of the paragraph
-above (design, section 5.11). It also exposes them to the code of a merge
-request from a fork when a member of the project runs that merge request's
-pipeline in the project, where it uses the project's CI/CD variables. GitLab
-warns that fork merge requests "can contain malicious code that tries to
-steal secrets in the parent project when the pipeline runs, even before
-merge"
-([run pipelines in the parent project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#run-pipelines-in-the-parent-project));
-a protected variable never reaches them: "Merge request pipelines from
-forked repositories cannot access these protected resources"
-([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
+The keys and the token are therefore saved unprotected; "Saving the secrets"
+says how, and what that exposes.
 
 ## Secrets and logs
 
@@ -650,7 +666,8 @@ forked repositories cannot access these protected resources"
 - **Mask the secrets.** GitLab can mask a variable's value in job logs
   ([masked variables](https://docs.gitlab.com/ci/variables/#mask-a-cicd-variable)),
   though by its own words masking "is not a guaranteed way to prevent
-  malicious users from accessing variable values".
+  malicious users from accessing variable values". When saving them, also
+  clear **Protect variable** (see "Saving the secrets").
 
 ## Moving to a newer commit
 

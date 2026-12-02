@@ -109,8 +109,9 @@ COMMIT_RE = re.compile(r"[0-9a-f]{7,64}")
 # reports a command it cannot find.
 GIT_NOT_STARTED = 127
 FORCE_HINT = (
-    "to force a review, set REVIEW_SKIP_PATHS to / for one run; only if pr-agent's own unchanged check "
-    "then ends the round, also delete the reviewer's hidden record note on the merge request"
+    "to force a review, set REVIEW_SKIP_PATHS to / (one slash) until a round is reviewed: "
+    "run a new merge request pipeline, and if pr-agent's own unchanged check ends that round, "
+    "delete the reviewer's hidden record note and run another"
 )
 _NAMED_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 

@@ -307,9 +307,10 @@ The instruction file itself always counts as reviewable.
   the merge request's diff base, so the whole merge request diff decides.
   If that is unusable too, the round is reviewed.
 - A merge request that is docs-only as a whole is never reviewed. To force a
-  review, set `REVIEW_SKIP_PATHS` to `/`, a pattern no path matches, for one
-  run. Only if pr-agent's own unchanged check then ends the round, also
-  delete the reviewer's record note, which clears that check.
+  review, set `REVIEW_SKIP_PATHS` to `/`, a pattern no path matches, until a
+  round is reviewed. If pr-agent's own unchanged check then ends the round,
+  also delete the reviewer's record note, which clears that check, and run
+  again with `/` still set.
 - pr-agent's own `[ignore]` filter is deliberately not used for this. It
   would also hide those files from the reviewer, and tsmulms has a review
   rule that needs to see `openspec/` files.
@@ -608,6 +609,7 @@ Each line names the review finding it answers.
 - In this repository (2026-12-02), 5.6 says that a round pr-agent's own
   unchanged check ends still runs the install and the key probe, since both
   come before pr-agent, and forces a review with the value `/` instead of an
-  empty `REVIEW_SKIP_PATHS`, the method `docs/adoption.md` gives: GitLab's
+  empty `REVIEW_SKIP_PATHS`, the method `docs/adoption.md` gives (GitLab's
   CI/CD variables page does not say that a variable with an empty value is
-  saved and reaches the job.
+  saved and reaches the job), with `/` still set for the run after the
+  record note is deleted. The owner, 2026-12-02.
