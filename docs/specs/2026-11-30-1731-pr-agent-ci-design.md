@@ -7,10 +7,11 @@ independent review (Codex, 2026-11-30). Section 12 lists what changed.
 This document lives in `docs/specs/` of this repository. It was written in
 the tsmulms project and copied here on 2026-12-01. The copy added the
 outcomes of the trial on a tsmulms merge request
-(`docs/trials/2026-12-01-1559-tsmulms.md`) to sections 5.6, 6 and 7; the
-last line of section 12 names those changes. It also rewords the few
-references to working files that this repository does not hold. The rest
-is the text as it stood in tsmulms.
+(`docs/trials/2026-12-01-1559-tsmulms.md`) to sections 5.6, 6 and 7, and
+two bullets of 5.6 were corrected here on 2026-12-02; the last two lines of
+section 12 name those changes. The copy also rewords the few references to
+working files that this repository does not hold. The rest is the text as
+it stood in tsmulms.
 
 ## 1. Intent
 
@@ -95,7 +96,7 @@ Anti-goals (a result that works but is still a failure):
 - The shared code runs with the Anthropic keys and a forge token of every
   project that adopts it.
 - tsmulms changes go through its OpenSpec workflow. The new repository
-  follows a written design.
+  follows a written design and a written plan.
 
 ## 4. Approaches considered
 
@@ -299,14 +300,16 @@ The instruction file itself always counts as reviewable.
   file moved to a path that needs no review would show only its new name.
 - A push that changes nothing since the reviewed commit is not skipped by
   us. It goes to pr-agent, whose own unchanged check ends it without a
-  model call.
+  review. The install and the one-token key probe still run in such a
+  round, since both come before pr-agent starts (5.3).
 - If there is no usable record (first round, rewritten history, a retarget,
   unreadable notes, a record format this version cannot parse), the base is
   the merge request's diff base, so the whole merge request diff decides.
   If that is unusable too, the round is reviewed.
 - A merge request that is docs-only as a whole is never reviewed. To force a
-  review, empty `REVIEW_SKIP_PATHS` for one run and delete the reviewer's
-  record note, which clears pr-agent's own unchanged check as well.
+  review, set `REVIEW_SKIP_PATHS` to `/`, a pattern no path matches, for one
+  run. Only if pr-agent's own unchanged check then ends the round, also
+  delete the reviewer's record note, which clears that check.
 - pr-agent's own `[ignore]` filter is deliberately not used for this. It
   would also hide those files from the reviewer, and tsmulms has a review
   rule that needs to see `openspec/` files.
@@ -500,7 +503,7 @@ shell on the runner host. It stays open.
 
 ### What approval of this design covers
 
-Approval covers the work that stays local, nothing outward. Each of
+Approval covers writing the implementation plan, nothing outward. Each of
 these needs its own go-ahead when its turn comes: creating the public
 repository, any push, opening a merge request in tsmulms or
 tsmulms-frontend, and posting the upstream issue.
@@ -548,7 +551,7 @@ key chain step of 5.5 is deleted.
 - The exact pattern syntax of `REVIEW_SKIP_PATHS`.
 - How `bootstrap.sh` downloads the commit (an archive download is enough).
 - The shared repository's own CI.
-- Which working documents are kept out of the public repository's
+- Whether implementation plans are kept out of the public repository's
   history.
 
 ## 12. Changed since the first version
@@ -602,3 +605,9 @@ Each line names the review finding it answers.
 - At the copy into this repository (2026-12-01), sections 6 and 7 record
   the trial's outcomes (`docs/trials/2026-12-01-1559-tsmulms.md`), and 5.6
   marks as unchecked whether a merge of the target moves the diff base.
+- In this repository (2026-12-02), 5.6 says that a round pr-agent's own
+  unchanged check ends still runs the install and the key probe, since both
+  come before pr-agent, and forces a review with the value `/` instead of an
+  empty `REVIEW_SKIP_PATHS`, the method `docs/adoption.md` gives: GitLab's
+  CI/CD variables page does not say that a variable with an empty value is
+  saved and reaches the job.

@@ -26,7 +26,8 @@ prints REVIEW: no pattern, no usable base, a git call that fails, output of
 git diff that cannot be read, a usage error, or an unexpected error (whose
 line names the exception's class, never its text). A push that changed
 nothing since the base is also REVIEW: pr-agent's own unchanged check ends
-that round without a model call.
+that round without a review, but only after the install and the one-token
+key probe have run, since both come before pr-agent starts.
 
 The base is the reviewed commit when it is a commit hash (7 to 64 lowercase
 hex digits), a commit in the clone and an ancestor of HEAD, and the diff base
@@ -108,8 +109,8 @@ COMMIT_RE = re.compile(r"[0-9a-f]{7,64}")
 # reports a command it cannot find.
 GIT_NOT_STARTED = 127
 FORCE_HINT = (
-    "to force a review, empty REVIEW_SKIP_PATHS for one run and delete the reviewer's "
-    "hidden record note on the merge request"
+    "to force a review, set REVIEW_SKIP_PATHS to / for one run; only if pr-agent's own unchanged check "
+    "then ends the round, also delete the reviewer's hidden record note on the merge request"
 )
 _NAMED_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 

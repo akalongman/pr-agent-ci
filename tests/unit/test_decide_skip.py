@@ -66,8 +66,8 @@ DIFF_BASE = "b" * 40
 BASE = "c" * 40
 P = ["openspec/*", "*.md"]
 FORCE_HINT = (
-    "to force a review, empty REVIEW_SKIP_PATHS for one run and delete the reviewer's "
-    "hidden record note on the merge request"
+    "to force a review, set REVIEW_SKIP_PATHS to / for one run; only if pr-agent's own unchanged check "
+    "then ends the round, also delete the reviewer's hidden record note on the merge request"
 )
 
 

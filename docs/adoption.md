@@ -123,7 +123,9 @@ The table uses three kinds:
 - **job variable**: set under the job's `variables` in `.gitlab-ci.yml`, so
   anyone who can read the repository can read it;
 - **secret**: a CI/CD variable set in the settings of the project or a group
-  above it, never written into the job file (see "Secrets and logs");
+  above it, never written into the job file (see "Secrets and logs"), and
+  saved with **Protect variable** cleared, which GitLab's form may select
+  (see "What the pin protects");
 - **file**: a file in the repository.
 
 | Name | Kind | Required | Meaning |
@@ -233,8 +235,9 @@ the pre-flight refuses it.
   (`TMPDIR`) after a cancelled review.
 - **Network**: `raw.githubusercontent.com` (the job's first line),
   `codeload.github.com` (the archive `bootstrap.sh` fetches), the package
-  index pip uses (PyPI unless the runner configures another),
-  `api.anthropic.com` (the key probe and the review) and the GitLab
+  index pip uses (PyPI unless the runner configures another: `pypi.org`,
+  and `files.pythonhosted.org`, where pip downloads PyPI's package files
+  from), `api.anthropic.com` (the key probe and the review) and the GitLab
   instance's API.
 - **GitLab's own checkout of the pushed commit**. The skip compares commits
   with `HEAD` of the checkout, which must be the commit the pipeline is for
@@ -329,7 +332,9 @@ choose_key.py: reviewer key: primary (sha256 1e5e418d30a4...) primary rejected
 
 The probe costs one request with a one-token answer per reviewed round, a
 second only on a retry, and the overflow keys are probed only after an
-exhausted primary key. A skipped round probes nothing.
+exhausted primary key. A skipped round probes nothing, while a round that
+pr-agent's own unchanged check ends is probed like a reviewed one (see "How
+a round is decided").
 
 ## Working with the review
 
@@ -389,8 +394,9 @@ is reviewed.
    changed, every changed path matches a pattern, and none is the
    instruction file. A push that changes nothing since the base is not
    skipped here: it goes on to pr-agent, whose own unchanged check ends a
-   round without a model call when the merge request is unchanged since its
-   last clean review.
+   round without a review when the merge request is unchanged since its
+   last clean review. Such a round still installs the packages and runs the
+   one-token key probe, since both come before pr-agent starts.
 
 A merge request that changes only skipped paths as a whole is never
 reviewed.
@@ -490,21 +496,25 @@ review; the job log says which. To review anyway:
 
    A `decide_skip.py: SKIP` line instead means the variable did not reach
    the job, for example because it was saved protected: edit it, clear
-   **Protect variable**, and run the pipeline again. The `SKIP` line
-   itself ends with the hint "to force a review, empty REVIEW_SKIP_PATHS
-   for one run and delete the reviewer's hidden record note on the merge
-   request". The value `/` does the first half: with it, as with an empty
-   value, no pattern can match, and it does not depend on GitLab saving a
-   variable with an empty value, which GitLab's CI/CD variables page does
-   not address. The second half is step 2, needed only when pr-agent's
-   unchanged check then ends the round.
+   **Protect variable**, and start a new merge request pipeline as above,
+   rather than retrying the job. GitLab's documentation says a retried job
+   "runs with the same parameters and variables as the original job"
+   ([retry jobs](https://docs.gitlab.com/ci/jobs/#retry-jobs)). The `SKIP`
+   line itself ends with this method in short: "to force a review, set
+   REVIEW_SKIP_PATHS to / for one run; only if pr-agent's own unchanged
+   check then ends the round, also delete the reviewer's hidden record note
+   on the merge request". The second half is step 2.
 2. **When pr-agent's unchanged check ends the round** (the merge request is
    unchanged since its last clean review), delete the reviewer's record
    note, which is what that check reads. Its body holds
    `<!-- pr-agent:unchanged-diff -->`, and it is written by the reviewer
-   account (row 2), whose token may delete it. GitLab's API documentation
-   names no role for the delete route; GitLab's source does, here at
-   release v19.5.1 in GitLab's GitHub mirror. The route checks the note's
+   account (row 2), whose token may delete it. GitLab's notes API page says
+   of the delete route only that it "Deletes an existing note of a merge
+   request"
+   ([delete a merge request note](https://docs.gitlab.com/api/notes/#delete-a-merge-request-note)),
+   and names no role or other condition. GitLab's source names no role
+   either, but it shows who may, here at release v19.5.1 of GitLab's CE
+   mirror (`gitlabhq/gitlabhq` on GitHub). The route checks the note's
    `delete_note` permission, `authorize! :delete_note, note`
    ([notes_helpers.rb](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/lib/api/helpers/notes_helpers.rb)),
    and the note policy grants it to the note's author (`rule { is_author }`
@@ -513,6 +523,10 @@ review; the job log says which. To review anyway:
    ([note_policy.rb](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/app/policies/note_policy.rb)),
    which is a system note (`editable?` is `!system?`,
    [note.rb](https://github.com/gitlabhq/gitlabhq/blob/v19.5.1/app/models/note.rb)).
+   An EE build extends that model (`Note.prepend_mod`) with
+   `ee/app/models/ee/note.rb`, which at the matching tag, v19.5.1-ee, does
+   not redefine `editable?`
+   ([ee/note.rb](https://gitlab.com/gitlab-org/gitlab/-/blob/v19.5.1-ee/ee/app/models/ee/note.rb)).
    "The system attribute is true for system notes"
    ([comments and system notes](https://docs.gitlab.com/api/notes/#comments-and-system-notes)),
    so the listing below prints `system` beside the author: delete only a
@@ -575,6 +589,36 @@ and a merge request pipeline reaches one only when both its source and
 target branches are protected and the project allows it
 ([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
 
+GitLab's form protects a new CI/CD variable by default: it selects
+**Protect variable** while the instance setting "Protect CI/CD variables by
+default" is on, and GitLab's source gives that setting the default `true`
+(step 1 of "Forcing a review" cites both). Keys and a token saved as the
+form opens are then protected, so they never reach a merge request pipeline
+whose source branch is not protected. In such a pipeline the pre-flight
+stops at the first required variable it misses, which is the primary key
+when all of them are protected:
+
+```
+preflight.sh: ERROR required env var ANTHROPIC_API_KEY is empty or unset
+```
+
+An overflow key saved protected is unset in such a pipeline, and the key
+choice passes over an unset key. So when adding `ANTHROPIC_API_KEY`,
+`ANTHROPIC_API_KEY2`, `ANTHROPIC_API_KEY3` and `GITLAB_TOKEN`, clear
+**Protect variable** on each. That exposes them to every pipeline of the
+project, those of any branch included: whoever can push a branch can change
+the job on it and run any code with them, the boundary of the paragraph
+above (design, section 5.11). It also exposes them to the code of a merge
+request from a fork when a member of the project runs that merge request's
+pipeline in the project, where it uses the project's CI/CD variables. GitLab
+warns that fork merge requests "can contain malicious code that tries to
+steal secrets in the parent project when the pipeline runs, even before
+merge"
+([run pipelines in the parent project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#run-pipelines-in-the-parent-project));
+a protected variable never reaches them: "Merge request pipelines from
+forked repositories cannot access these protected resources"
+([protected variables in merge request pipelines](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners)).
+
 ## Secrets and logs
 
 - **Inherited variables reach pr-agent.** A variable set on the project, a
@@ -590,8 +634,9 @@ target branches are protected and the project allows it
   setting `num_max_findings` in the review comment's configuration dump
   from 7, the project file's value, to 5 (row 5). `PR_AGENT_CONFIG_BRANCH`
   makes pr-agent read `.pr_agent.toml` from the branch it names instead of
-  the default branch; the trial used it on its own branch only. A permanent job never sets it,
-  since it moves the trust from the default branch to the named one.
+  the default branch; the trial used it on its own branch only. A permanent
+  job never sets it, since it moves the trust from the default branch to the
+  named one.
 - **Debug logging prints the secrets.** GitLab calls debug logging
   (`CI_DEBUG_TRACE`) "a serious security risk": its output "contains the
   content of all variables available to the job"
