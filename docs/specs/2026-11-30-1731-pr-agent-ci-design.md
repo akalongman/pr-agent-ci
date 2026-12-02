@@ -9,8 +9,9 @@ the tsmulms project and copied here on 2026-12-01. The copy added the
 outcomes of the trial on a tsmulms merge request
 (`docs/trials/2026-12-01-1559-tsmulms.md`) to sections 5.6, 6 and 7. Two
 bullets of 5.6 were corrected here on 2026-12-02, and on the same day 5.6
-and 7 recorded what issue #1 of this repository settled and reported; the
-last three lines of section 12 name those changes. The copy also rewords
+and 7 recorded what issue #1 of this repository settled and reported. On
+2026-12-03 section 7 named a partial publish a cancel can still leave. The
+last four lines of section 12 name those changes. The copy also rewords
 the few references to working files that this repository does not hold.
 The rest is the text as it stood in tsmulms.
 
@@ -551,7 +552,12 @@ process. When the leader is gone, it sends SIGTERM to the whole group,
 pr-agent included, the signal the runner itself sends when no `su` stands
 between them, and `bootstrap.sh`'s exit trap removes the directory. With
 the 2 seconds `su` waits, the round is signalled within about 4 seconds of
-the cancel; a review that publishes within that time still lands. When the
+the cancel; a review that publishes within that time still lands. pr-agent
+0.51.0 sets the review labels while it prepares the review, before it
+publishes the summary (`set_review_labels` in
+`pr_agent/commands/pr_reviewer.py`), so a SIGTERM that lands between the
+two leaves the superseded round's labels beside the previous summary until
+the next round that runs a review replaces them. When the
 watchdog cannot read the leader as alive (without `/proc`, or with a
 leader that has already exited), it does not start, and the job log says
 so in one line starting `bootstrap.sh: no watchdog`.
@@ -708,3 +714,8 @@ Each line names the review finding it answers.
   cancelled round ran to the end and published, its cause in GitLab
   Runner and `su`, the watchdog `bootstrap.sh` gained against it, and the
   runner install that avoids `su`. The owner, 2026-12-02.
+- In this repository (2026-12-03), section 7 names the partial publish a
+  cancel can still leave: pr-agent sets the review labels before it
+  publishes the summary, so a SIGTERM between the two leaves the
+  superseded round's labels beside the previous summary. The owner,
+  2026-12-03.

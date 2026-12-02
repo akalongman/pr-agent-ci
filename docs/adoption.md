@@ -275,18 +275,34 @@ forked repositories cannot access these protected resources"
   sends SIGTERM to the job's whole process group, pr-agent included,
   within about 4 seconds of the cancel. It needs `/proc` for that; when it
   cannot watch, the job log has one line starting
-  `bootstrap.sh: no watchdog` that says why. The runner's owner can let
-  the cancel reach the job directly: a runner installed with `--init-user`
-  instead of `--user` has no `su` in the way, and GitLab's package
-  installs it so when `USE_INIT_USER` is set. The design's section 7 cites
-  the runner's source for both, and the package's post-install script
-  says it installs this mode as the fix for
+  `bootstrap.sh: no watchdog` that says why. pr-agent sets the review
+  labels before it publishes the summary, so a SIGTERM that lands between
+  the two leaves the superseded round's labels beside the previous summary
+  until the next round that runs a review replaces them. The runner's
+  owner can let the cancel reach the job directly: a runner installed with
+  `--init-user` instead of `--user` has no `su` in the way, and GitLab's
+  package installs it so when `USE_INIT_USER` is set. The design's
+  section 7 cites the runner's source for both, and the package's
+  post-install script says it installs this mode as the fix for
   [issue 37000](https://gitlab.com/gitlab-org/gitlab-runner/-/issues/37000).
   With `--init-user` the runner reads its `config.toml` from that user's
   home directory unless `--config` is given at install
   (`commands/service.go` of GitLab Runner v19.6.1, lines 90-96), and the
   post-install script copies the existing one there the first time
   (`packaging/root/usr/share/gitlab-runner/post-install`, lines 104-110).
+  On Debian and Ubuntu that script runs again at every upgrade, since dpkg
+  configures the package each time (`packaging/scripts/postinst.deb`,
+  lines 8-9), and the RPM package's hook calls it with no condition
+  (`packaging/scripts/postinst.rpm`, line 3). It reinstalls the service
+  with `--user` unless `USE_INIT_USER` is set in that run (`post-install`,
+  lines 81-85, 93-95 and 99-103): an upgrade without it puts `su` back,
+  and the service then reads `/etc/gitlab-runner/config.toml`
+  (`commands/service.go`, lines 90-96 and 182-186;
+  `commands/config_unix.go`, lines 12-18), not the copy in the user's
+  home, which the script copies to `/etc/gitlab-runner` only when that
+  directory holds no `config.toml` (`post-install`, lines 65-69). After
+  such a revert the watchdog in `bootstrap.sh` still signals a cancelled
+  round's process group, as above.
 - **Network**: `raw.githubusercontent.com` (the job's first line),
   `codeload.github.com` (the archive `bootstrap.sh` fetches), the package
   index pip uses (PyPI unless the runner configures another index; PyPI's
@@ -304,7 +320,8 @@ forked repositories cannot access these protected resources"
 - **Time**: `base.toml` allows each attempt of a model call up to 600 s
   (`ai_timeout`), so the job's timeout should leave room for a long review.
 
-So far the job has run on one shell runner, in the trial. No Docker runner
+So far the job has run in the trial and in the first adopting project's
+rounds, each time on a shell runner (design, section 7). No Docker runner
 has run it yet; the `image` line names an image for one. A native Windows
 runner is not supported: the scripts are bash.
 

@@ -166,9 +166,10 @@ Two lessons of the last trial:
 - Row 4 stages an unusable key by exporting a synthetic `ANTHROPIC_API_KEY`
   in the job script. The runner echoes every script line into the log, so
   never write a real key there.
-- The last record left one check open: cancelling a running job on a shell
-  runner and listing its temporary directory afterwards. Run it when a shell
-  on the runner host is at hand.
+- A check that needs a shell on the runner host can stay open: the last
+  record left one, cancelling a running job on a shell runner and listing
+  its temporary directory afterwards. Issue #1 of this repository has
+  since settled it (design, section 7).
 
 ## 6. Land it
 
