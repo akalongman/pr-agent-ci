@@ -5,11 +5,121 @@
 # It checks REVIEWER_REF and the runner's tools, downloads pr-agent-ci at the
 # commit REVIEWER_REF names into a private directory, runs run.sh from there
 # with PR_AGENT_CI_HOME naming that copy, and removes the directory on every
-# exit. Its exit status is run.sh's.
+# exit. Its exit status is run.sh's. From the download on, a watchdog stops
+# the whole round when a cancel kills the job's shell (start_watchdog).
 #
-# The whole body sits in main, called on the last line, so a copy of this
-# file cut off in transfer runs nothing.
+# The body sits in functions and main is called on the last line, so a copy
+# of this file cut off in transfer runs nothing.
 set -euo pipefail
+
+# Reads fields 3, 4, 5 and 22 of /proc/<pid>/stat (state, parent, process
+# group and start time) into stat_state, stat_ppid, stat_group and
+# stat_start, with builtins only. Field 2, the command name, is in
+# parentheses and may hold spaces and parentheses itself, so the fields are
+# counted after the last ")". Returns 1 when the file cannot be read or has
+# another shape.
+read_stat() {
+    local line='' rest
+    local shape='^ ([^ ]+) ([^ ]+) ([^ ]+)( [^ ]+){16} ([^ ]+)'
+    stat_state='' stat_ppid='' stat_group='' stat_start=''
+    # -d '' reads the whole file, a newline in the name included, and then
+    # reports the delimiter it never found with status 1.
+    read -r -d '' line 2>/dev/null <"/proc/$1/stat" || :
+    if [[ $line != *')'* ]]; then
+        return 1
+    fi
+    rest=${line##*)}
+    if ! [[ $rest =~ $shape ]]; then
+        return 1
+    fi
+    stat_state=${BASH_REMATCH[1]}
+    stat_ppid=${BASH_REMATCH[2]}
+    stat_group=${BASH_REMATCH[3]}
+    stat_start=${BASH_REMATCH[5]}
+}
+
+# The watchdog's loop, run in the background. Every 2 seconds it checks
+# first that this script still runs (its own parent is still $$), and ends
+# quietly when not. Then it checks that the leader of process group $1 is
+# still the process that led it when the watchdog started, with start time
+# $2. When the leader is gone, a zombie, out of the group or another
+# process, it sends SIGTERM to the whole group, itself included, and ends.
+# SIGTERM ends it at once, and its sleep with it.
+watch_group() {
+    local group=$1 start=$2 sleeper=''
+    trap 'if [ -n "$sleeper" ]; then kill -TERM "$sleeper" 2>/dev/null || :; wait "$sleeper" 2>/dev/null || :; fi; exit 0' TERM
+    while :; do
+        sleep 2 &
+        sleeper=$!
+        # SIGTERM interrupts the wait. A sleep that failed ends the watchdog
+        # rather than letting it spin.
+        if ! wait "$sleeper"; then
+            exit 0
+        fi
+        sleeper=''
+        if ! read_stat "$BASHPID" || [ "$stat_ppid" != "$$" ]; then
+            exit 0
+        fi
+        if ! read_stat "$group" || [ "$stat_state" = Z ] || [ "$stat_state" = X ] \
+            || [ "$stat_group" != "$group" ] || [ "$stat_start" != "$start" ]; then
+            kill -TERM -- "-$group" 2>/dev/null || :
+            exit 0
+        fi
+    done
+}
+
+# A runner installed with --user starts each job through su, which moves the
+# job's shell into a process group of its own. On a cancel the runner
+# signals only su, and su kills that shell alone (design, section 7): the
+# rest of the group, this script and pr-agent among them, would run on and
+# publish for a superseded commit. The watchdog sees the group's leader die
+# and signals the whole group, as the runner does when no su is in the way.
+#
+# It starts only when it reads the leader as alive, so it never signals a
+# group it has not seen led, and never the ids 0 or 1, which kill reads as
+# its own group or as every process it may signal. When it does not start,
+# one line says why. Its streams go to /dev/null, since the runner waits for
+# the end of the job's output.
+start_watchdog() {
+    local why='' group
+    if [ -n "$(trap -p TERM)" ]; then
+        # Ignored on entry, so no trap can catch it and nothing would stop
+        # the watchdog.
+        why="SIGTERM is ignored"
+    elif ! read_stat "$$"; then
+        why="/proc/$$/stat cannot be read"
+    else
+        group=$stat_group
+        if ! [[ $group =~ ^[123456789][0123456789]*$ ]] || [ "$group" = 1 ]; then
+            why="its id '$group' is not a number above 1"
+        elif ! read_stat "$group"; then
+            why="/proc/$group/stat of its leader cannot be read"
+        elif [ "$stat_state" = Z ] || [ "$stat_state" = X ]; then
+            why="its leader $group has exited"
+        elif [ "$stat_group" != "$group" ]; then
+            why="its leader $group has left it"
+        fi
+    fi
+    if [ -n "$why" ]; then
+        printf "bootstrap.sh: no watchdog on the job's process group, %s; a cancelled job will not be stopped by bootstrap.sh\n" "$why" >&2
+        return 0
+    fi
+    watch_group "$group" "$stat_start" </dev/null >/dev/null 2>&1 &
+    watchdog=$!
+}
+
+# The exit trap. It stops the watchdog and then removes the directory,
+# whatever stopping the watchdog returned: errexit holds in a trap too, so a
+# kill or a wait that failed would otherwise skip the removal. main sets the
+# trap, and a trap set inside a function is a call SC2329 does not see.
+# shellcheck disable=SC2329
+clean_up() {
+    if [ -n "${watchdog:-}" ]; then
+        kill -TERM "$watchdog" 2>/dev/null || :
+        wait "$watchdog" 2>/dev/null || :
+    fi
+    rm -rf -- "$work_dir"
+}
 
 main() {
     # Tracing would print the secret values the job holds.
@@ -48,7 +158,8 @@ main() {
 
     # work_dir is global, so the exit trap still sees it after main returns.
     work_dir="$(mktemp -d)"
-    trap 'rm -rf -- "$work_dir"' EXIT
+    trap clean_up EXIT
+    start_watchdog
 
     # Both limits fail a stalled transfer instead of holding the job until
     # GitLab's own timeout ends it.

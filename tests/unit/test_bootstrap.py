@@ -1,9 +1,13 @@
 """Tests of bootstrap.sh, the one file a project's CI job downloads and runs."""
 
 import io
+import os
 import random
+import shlex
+import signal
 import subprocess
 import tarfile
+import time
 import zlib
 from pathlib import Path
 
@@ -23,7 +27,7 @@ REQUIRED = ["curl", "tar", "gzip", "git", "mktemp", "sha256sum", "python3"]
 # The ones replaced by stand-ins; the others are allowed as the real tool.
 STANDINS = ["curl", "git", "python3"]
 # Real tools bootstrap.sh uses without checking, beside the required ones.
-UNCHECKED = ["bash", "mkdir", "rm"]
+UNCHECKED = ["bash", "mkdir", "rm", "sleep"]
 
 # What the stand-in run.sh of an archive prints, so a test sees whether it ran.
 RAN = "run.sh ran"
@@ -77,12 +81,13 @@ fi
 """)
 
 
-def run_bootstrap(fakebin, env, archive=None, *, bash_options=(), without=(), tmpdir=None):
-    """Runs bash bootstrap.sh in a clean environment, PATH being fakebin.search_path().
+def prepare_bootstrap(fakebin, env, archive=None, *, without=(), tmpdir=None):
+    """Sets up a run of bootstrap.sh and returns its environment and its working directory.
 
-    archive maps file names to texts of an archive the curl stand-in serves
-    for ARCHIVE_URL. Stand-ins the test added already are kept; the others
-    are added (python3 passes the version check, git expects no call). without
+    The environment is clean, PATH being fakebin.search_path(). archive maps
+    file names to texts of an archive the curl stand-in serves for
+    ARCHIVE_URL. Stand-ins the test added already are kept; the others are
+    added (python3 passes the version check, git expects no call). without
     names required tools left off PATH entirely. TMPDIR is tmpdir, by default
     a fresh directory.
     """
@@ -101,7 +106,12 @@ def run_bootstrap(fakebin, env, archive=None, *, bash_options=(), without=(), tm
         tmpdir.mkdir()
     project = fakebin.root / "project"
     project.mkdir()
-    full_env = {"PATH": fakebin.search_path(), "TMPDIR": str(tmpdir), **env}
+    return {"PATH": fakebin.search_path(), "TMPDIR": str(tmpdir), **env}, project
+
+
+def run_bootstrap(fakebin, env, archive=None, *, bash_options=(), without=(), tmpdir=None):
+    """Runs bash bootstrap.sh as prepare_bootstrap sets it up and returns the finished process."""
+    full_env, project = prepare_bootstrap(fakebin, env, archive, without=without, tmpdir=tmpdir)
     return subprocess.run(
         [fakebin.real("bash"), *bash_options, str(BOOTSTRAP)],
         cwd=project, env=full_env, capture_output=True, text=True, timeout=60,
@@ -235,3 +245,315 @@ def test_refuses_a_python_older_than_3_12_or_without_venv(fakebin):
     assert "venv" in line
     assert [call["argv"] for call in fakebin.calls("python3")] == [["-I", "-c", PYTHON_CHECK]]
     assert fakebin.calls("curl") == []
+
+
+# A cancel on a runner installed with --user: the runner signals the process
+# group it started, which holds only su, and su kills its child alone, the
+# job's shell, which leads the group bootstrap.sh runs in. bootstrap.sh's
+# watchdog must then stop the rest of that group.
+#
+# The watchdog checks every 2 seconds, a literal in bootstrap.sh; a test
+# allows three of its periods.
+POLL_SECONDS = 2
+CANCEL_SECONDS = 3 * POLL_SECONDS
+# How long a test waits for bootstrap.sh to reach a step. Long, so a slow
+# machine cannot fail a test; a bootstrap.sh that stopped early is caught at
+# once by its leader's exit.
+START_SECONDS = 60
+# How long a check that no signal came waits after the watchdog ended, for a
+# signal it had sent to be acted on.
+SETTLE_SECONDS = 0.5
+
+# The group leader, a stand-in for the job's shell. It runs bootstrap.sh as a
+# child and waits for it: the command after it keeps bash from replacing
+# itself with bootstrap.sh. LEADER_HOLD stays alive after bootstrap.sh ends.
+LEADER = 'bash "$1"; status=$?; exit "$status"'
+LEADER_HOLD = 'bash "$1"; sleep 600'
+
+
+def proc_stat(pid: int) -> dict | None:
+    """State, parent, process group and start time of pid, from /proc/<pid>/stat, or None when it has none.
+
+    The fields are counted after the last ")", since the command name before
+    it is in parentheses and may hold spaces and parentheses itself.
+    """
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+    except OSError:
+        return None
+    fields = text[text.rindex(")") + 1:].split()
+    return {"state": fields[0], "ppid": int(fields[1]), "pgrp": int(fields[2]), "start": int(fields[19])}
+
+
+def group_members(pgid: int) -> dict[int, dict]:
+    """Every process of the process group pgid, zombies included: pid to proc_stat's fields and argv."""
+    members = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        stat = proc_stat(int(entry.name))
+        if stat is None or stat["pgrp"] != pgid:
+            continue
+        try:
+            argv = [arg.decode(errors="replace") for arg in (entry / "cmdline").read_bytes().split(b"\0")[:-1]]
+        except OSError:
+            argv = []
+        members[int(entry.name)] = {**stat, "argv": argv}
+    return members
+
+
+def runs_bootstrap(member: dict) -> bool:
+    """True for bootstrap.sh's shell and its forks, the watchdog among them, which share its argv."""
+    return member["argv"][1:] == [str(BOOTSTRAP)]
+
+
+def recorded(record: Path) -> list[str]:
+    """The lines a stand-in run.sh wrote to record so far."""
+    try:
+        return record.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def wait_for(condition, deadline: float, failure) -> None:
+    """Polls condition until it holds; fails with failure (a text, or a callable giving one) after deadline.
+
+    deadline is a time.monotonic() value.
+    """
+    while not condition():
+        if time.monotonic() > deadline:
+            pytest.fail(failure() if callable(failure) else failure)
+        time.sleep(0.05)
+
+
+def long_run_sh(record: Path) -> str:
+    """A run.sh that writes "started" to record, and "TERM" when SIGTERM comes; otherwise it runs a minute."""
+    return f"""\
+record={shlex.quote(str(record))}
+trap 'echo TERM >>"$record"; exit 143' TERM
+echo started >>"$record"
+sleep 60 &
+wait $!
+"""
+
+
+def start_leader(fakebin, tmp_path: Path, run_sh: str, *, hold: bool = False):
+    """Starts the group leader in a session of its own; it runs bootstrap.sh, whose archive's run.sh is run_sh.
+
+    Returns the leader's Popen, the TMPDIR bootstrap.sh makes its private
+    directory in, and the file holding its stderr. Its output goes to files,
+    not pipes, which a process left behind would hold open.
+    """
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    env, project = prepare_bootstrap(fakebin, {"REVIEWER_REF": GOOD_REF}, {"run.sh": run_sh}, tmpdir=tmpdir)
+    stdout, stderr = tmp_path / "stdout", tmp_path / "stderr"
+    with stdout.open("wb") as out, stderr.open("wb") as err:
+        leader = subprocess.Popen(
+            [fakebin.real("bash"), "-c", LEADER_HOLD if hold else LEADER, "leader", str(BOOTSTRAP)],
+            cwd=project, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True,
+        )
+    return leader, tmpdir, stderr
+
+
+def end_group(leader) -> None:
+    """Kills (SIGKILL) what is left of the leader's process group and reaps the leader.
+
+    The other members were orphaned when their parent died, and the process
+    that adopted them reaps them; the test fails when one is still there
+    START_SECONDS later.
+    """
+    if group_members(leader.pid):
+        try:
+            os.killpg(leader.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    leader.wait()
+    wait_for(lambda: not group_members(leader.pid), time.monotonic() + START_SECONDS,
+             lambda: f"processes of group {leader.pid} outlived the test: {group_members(leader.pid)}")
+
+
+def wait_for_run_sh(leader, record: Path, stderr: Path) -> None:
+    """Waits until the stand-in run.sh wrote "started"; fails at once when the leader ended first."""
+    deadline = time.monotonic() + START_SECONDS
+    while "started" not in recorded(record):
+        if leader.poll() is not None or time.monotonic() > deadline:
+            pytest.fail(f"run.sh did not start (leader exit {leader.returncode}):\n{stderr.read_text()}")
+        time.sleep(0.05)
+
+
+def bootstrap_pid(leader) -> int:
+    """bootstrap.sh's shell: a child of the leader in its group, and not the leader itself."""
+    members = group_members(leader.pid)
+    shells = {pid for pid, member in members.items() if runs_bootstrap(member)}
+    tops = [pid for pid in shells if members[pid]["ppid"] not in shells]
+    assert len(tops) == 1, f"expected one bootstrap.sh shell in group {leader.pid}: {members}"
+    [pid] = tops
+    assert pid != leader.pid, "bash replaced the leader with bootstrap.sh, so there is no separate leader to kill"
+    assert members[pid]["pgrp"] == leader.pid
+    assert members[pid]["ppid"] == leader.pid
+    return pid
+
+
+def watchdog_pid(leader, bootstrap: int) -> int:
+    """The watchdog: once run.sh runs, the one fork of bootstrap.sh's shell among that shell's children."""
+    members = group_members(leader.pid)
+    forks = [pid for pid, member in members.items() if runs_bootstrap(member) and member["ppid"] == bootstrap]
+    assert len(forks) == 1, f"expected one watchdog, a fork of bootstrap.sh's shell {bootstrap}: {members}"
+    return forks[0]
+
+
+def is_zombie(pid: int) -> bool:
+    stat = proc_stat(pid)
+    return stat is not None and stat["state"] == "Z"
+
+
+@pytest.mark.parametrize("reap", [True, False], ids=["leader reaped", "leader left a zombie"])
+def test_a_cancel_that_kills_the_group_leader_stops_the_round(reap, fakebin, tmp_path):
+    record = tmp_path / "run-sh-record"
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, long_run_sh(record))
+    try:
+        wait_for_run_sh(leader, record, stderr)
+        bootstrap_pid(leader)
+        # The private directory is under TMPDIR, so its absence there counts.
+        assert len(list(tmpdir.iterdir())) == 1
+        # As su does to the job's shell on a cancel.
+        leader.kill()
+        killed = time.monotonic()
+        if reap:
+            leader.wait()
+        else:
+            wait_for(lambda: is_zombie(leader.pid), killed + START_SECONDS, "the killed leader did not become a zombie")
+        wait_for(lambda: "TERM" in recorded(record), killed + CANCEL_SECONDS,
+                 f"run.sh got no SIGTERM within {CANCEL_SECONDS} s of the leader's SIGKILL: {recorded(record)}")
+        wait_for(lambda: not any(tmpdir.iterdir()), killed + CANCEL_SECONDS,
+                 lambda: f"the private directory is still there: {list(tmpdir.iterdir())}")
+        wait_for(lambda: set(group_members(leader.pid)) <= {leader.pid}, killed + CANCEL_SECONDS,
+                 lambda: f"processes left in group {leader.pid}: {group_members(leader.pid)}")
+        if not reap:
+            assert is_zombie(leader.pid)
+    finally:
+        end_group(leader)
+
+
+def test_a_normal_run_ends_at_once_with_no_signal_and_no_process_left(fakebin, tmp_path):
+    record = tmp_path / "run-sh-record"
+    run_sh = f"""\
+record={shlex.quote(str(record))}
+trap 'echo TERM >>"$record"; exit 143' TERM
+echo ran >>"$record"
+exit 37
+"""
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, run_sh)
+    started = time.monotonic()
+    try:
+        status = leader.wait(timeout=START_SECONDS)
+        elapsed = time.monotonic() - started
+        assert status == 37, stderr.read_text()
+        assert recorded(record) == ["ran"]
+        assert group_members(leader.pid) == {}
+        # The watchdog sleeps 2 seconds between checks; the exit trap must
+        # end that sleep, not wait for it.
+        assert elapsed < POLL_SECONDS / 2, f"the run took {elapsed:.2f} s"
+        assert list(tmpdir.iterdir()) == []
+        assert stderr.read_text() == ""
+    finally:
+        end_group(leader)
+
+
+def test_the_watchdog_ends_quietly_when_bootstrap_is_killed_alone(fakebin, tmp_path):
+    record = tmp_path / "run-sh-record"
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, long_run_sh(record), hold=True)
+    try:
+        wait_for_run_sh(leader, record, stderr)
+        bootstrap = bootstrap_pid(leader)
+        watchdog = watchdog_pid(leader, bootstrap)
+        started = proc_stat(watchdog)["start"]
+        os.kill(bootstrap, signal.SIGKILL)
+        killed = time.monotonic()
+
+        def watchdog_gone():
+            stat = proc_stat(watchdog)
+            return stat is None or stat["state"] == "Z" or stat["start"] != started
+
+        wait_for(watchdog_gone, killed + CANCEL_SECONDS,
+                 f"the watchdog {watchdog} still runs {CANCEL_SECONDS} s after bootstrap.sh's SIGKILL")
+        time.sleep(SETTLE_SECONDS)
+        assert "TERM" not in recorded(record)
+        assert leader.poll() is None
+    finally:
+        end_group(leader)
+
+
+@pytest.mark.parametrize("reap", [True, False], ids=["leader reaped", "leader left a zombie"])
+def test_no_watchdog_when_the_leader_is_gone_before_it_would_start(reap, fakebin, tmp_path):
+    reached, go = tmp_path / "python3-reached", tmp_path / "python3-go"
+    record, finish = tmp_path / "run-sh-record", tmp_path / "run-sh-finish"
+    # The version check is the last step before the watchdog would start. It
+    # writes the pid of its parent, bootstrap.sh's shell, and waits until the
+    # test has killed the leader.
+    fakebin.add("python3", f"""\
+if [ "$#" -eq 3 ] && [ "$1" = -I ] && [ "$2" = -c ] && [ "$3" = '{PYTHON_CHECK}' ]; then
+    printf '%s\\n' "$PPID" >{shlex.quote(str(reached))}
+    tries=0
+    while [ ! -e {shlex.quote(str(go))} ] && [ "$tries" -lt 1200 ]; do
+        sleep 0.05
+        tries=$((tries + 1))
+    done
+    exit 0
+fi
+""")
+    run_sh = f"""\
+record={shlex.quote(str(record))}
+trap 'echo TERM >>"$record"; exit 143' TERM
+echo started >>"$record"
+tries=0
+while [ ! -e {shlex.quote(str(finish))} ] && [ "$tries" -lt 1200 ]; do
+    sleep 0.05
+    tries=$((tries + 1))
+done
+"""
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, run_sh)
+    try:
+        wait_for(lambda: reached.exists() and reached.read_text().endswith("\n"), time.monotonic() + START_SECONDS,
+                 lambda: f"bootstrap.sh did not reach the version check:\n{stderr.read_text()}")
+        bootstrap = int(reached.read_text())
+        leader.kill()
+        if reap:
+            leader.wait()
+            why = f"/proc/{leader.pid}/stat of its leader cannot be read"
+        else:
+            wait_for(lambda: is_zombie(leader.pid), time.monotonic() + START_SECONDS,
+                     "the killed leader did not become a zombie")
+            why = f"its leader {leader.pid} has exited"
+        go.touch()
+        wait_for(lambda: "started" in recorded(record), time.monotonic() + START_SECONDS,
+                 lambda: f"run.sh did not start:\n{stderr.read_text()}")
+        members = group_members(leader.pid)
+        forks = [pid for pid, member in members.items() if runs_bootstrap(member) and member["ppid"] == bootstrap]
+        assert forks == [], f"a watchdog runs: {members}"
+        finish.touch()
+        wait_for(lambda: set(group_members(leader.pid)) <= {leader.pid}, time.monotonic() + START_SECONDS,
+                 lambda: f"processes left in group {leader.pid}: {group_members(leader.pid)}")
+        assert stderr.read_text().splitlines() == [
+            f"bootstrap.sh: no watchdog on the job's process group, {why}; "
+            "a cancelled job will not be stopped by bootstrap.sh"
+        ]
+        assert recorded(record) == ["started"]
+        assert list(tmpdir.iterdir()) == []
+    finally:
+        end_group(leader)
+
+
+def test_the_watchdog_holds_none_of_the_jobs_streams(fakebin, tmp_path):
+    # The runner waits for the end of the job's output, so a watchdog holding
+    # it open would hold the job.
+    record = tmp_path / "run-sh-record"
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, long_run_sh(record))
+    try:
+        wait_for_run_sh(leader, record, stderr)
+        watchdog = watchdog_pid(leader, bootstrap_pid(leader))
+        assert {fd: os.readlink(f"/proc/{watchdog}/fd/{fd}") for fd in (0, 1, 2)} == {
+            0: "/dev/null", 1: "/dev/null", 2: "/dev/null"}
+    finally:
+        end_group(leader)
