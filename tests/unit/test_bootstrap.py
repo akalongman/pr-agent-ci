@@ -265,14 +265,19 @@ START_SECONDS = 60
 SETTLE_SECONDS = 0.5
 # How long a healthy round's run.sh runs on after it started: two poll
 # periods and a second more. The watchdog started before run.sh did, so by
-# then it has found the live leader at least twice.
+# then it has found the live leader at least once, and typically twice: the
+# second check, about 4 seconds into its life, falls outside that time only
+# when the machine delays the watchdog by more than about a second.
 HEALTHY_SECONDS = 2 * POLL_SECONDS + 1
 
 # The group leader, a stand-in for the job's shell. It runs bootstrap.sh as a
 # child and waits for it: the command after it keeps bash from replacing
 # itself with bootstrap.sh. LEADER_HOLD stays alive after bootstrap.sh ends.
+# LEADER_TERM_IGNORED starts bootstrap.sh with SIGTERM ignored, which a child
+# inherits.
 LEADER = 'bash "$1"; status=$?; exit "$status"'
 LEADER_HOLD = 'bash "$1"; sleep 600'
+LEADER_TERM_IGNORED = 'trap "" TERM; ' + LEADER
 
 
 def proc_stat(pid: int) -> dict | None:
@@ -341,9 +346,10 @@ wait $!
 """
 
 
-def start_leader(fakebin, tmp_path: Path, run_sh: str, *, hold: bool = False):
+def start_leader(fakebin, tmp_path: Path, run_sh: str, *, leader: str = LEADER):
     """Starts the group leader in a session of its own; it runs bootstrap.sh, whose archive's run.sh is run_sh.
 
+    leader is the leader's bash script, LEADER or one of its variants.
     Returns the leader's Popen, the TMPDIR bootstrap.sh makes its private
     directory in, and the file holding its stderr. Its output goes to files,
     not pipes, which a process left behind would hold open.
@@ -353,11 +359,11 @@ def start_leader(fakebin, tmp_path: Path, run_sh: str, *, hold: bool = False):
     env, project = prepare_bootstrap(fakebin, {"REVIEWER_REF": GOOD_REF}, {"run.sh": run_sh}, tmpdir=tmpdir)
     stdout, stderr = tmp_path / "stdout", tmp_path / "stderr"
     with stdout.open("wb") as out, stderr.open("wb") as err:
-        leader = subprocess.Popen(
-            [fakebin.real("bash"), "-c", LEADER_HOLD if hold else LEADER, "leader", str(BOOTSTRAP)],
+        process = subprocess.Popen(
+            [fakebin.real("bash"), "-c", leader, "leader", str(BOOTSTRAP)],
             cwd=project, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True,
         )
-    return leader, tmpdir, stderr
+    return process, tmpdir, stderr
 
 
 def end_group(leader) -> None:
@@ -400,7 +406,7 @@ def bootstrap_pid(leader) -> int:
 
 
 def watchdog_pid(leader, bootstrap: int) -> int:
-    """The watchdog: once run.sh runs, the one fork of bootstrap.sh's shell among that shell's children."""
+    """The watchdog: during the download or run.sh, the one fork of bootstrap.sh's shell among that shell's children."""
     members = group_members(leader.pid)
     forks = [pid for pid, member in members.items() if runs_bootstrap(member) and member["ppid"] == bootstrap]
     assert len(forks) == 1, f"expected one watchdog, a fork of bootstrap.sh's shell {bootstrap}: {members}"
@@ -441,31 +447,37 @@ def test_a_cancel_that_kills_the_group_leader_stops_the_round(reap, fakebin, tmp
 
 
 def test_a_normal_run_ends_at_once_with_no_signal_and_no_process_left(fakebin, tmp_path):
-    record = tmp_path / "run-sh-record"
+    record, stamp = tmp_path / "run-sh-record", tmp_path / "run-sh-exit"
+    # run.sh writes the time it exits. /proc/uptime counts the clock that
+    # CLOCK_BOOTTIME reads, in hundredths of a second, and bash reads it with
+    # a builtin, so taking the stamp starts no process.
     run_sh = f"""\
 record={shlex.quote(str(record))}
 trap 'echo TERM >>"$record"; exit 143' TERM
 echo ran >>"$record"
+read -r now _ </proc/uptime
+printf '%s\\n' "$now" >{shlex.quote(str(stamp))}
 exit 37
 """
     leader, tmpdir, stderr = start_leader(fakebin, tmp_path, run_sh)
-    started = time.monotonic()
     try:
         status = leader.wait(timeout=START_SECONDS)
-        elapsed = time.monotonic() - started
+        ended = time.clock_gettime(time.CLOCK_BOOTTIME)
         assert status == 37, stderr.read_text()
         assert recorded(record) == ["ran"]
         assert group_members(leader.pid) == {}
-        # The watchdog sleeps 2 seconds between checks; the exit trap must
-        # end that sleep, not wait for it.
-        assert elapsed < POLL_SECONDS / 2, f"the run took {elapsed:.2f} s"
+        # From run.sh's exit to the leader's is bootstrap.sh's exit trap. The
+        # watchdog sleeps 2 seconds between checks; the exit trap must end
+        # that sleep, not wait for it.
+        elapsed = ended - float(stamp.read_text())
+        assert elapsed < POLL_SECONDS / 2, f"the exit trap took {elapsed:.2f} s after run.sh's exit"
         assert list(tmpdir.iterdir()) == []
         assert stderr.read_text() == ""
     finally:
         end_group(leader)
 
 
-def test_a_healthy_round_outlives_two_polls_with_no_signal_and_no_process_left(fakebin, tmp_path):
+def test_a_healthy_round_outlives_at_least_one_poll_typically_two_with_no_signal_and_no_process_left(fakebin, tmp_path):
     # A real round runs for minutes, so the watchdog finds its live leader at
     # many polls, and none of them may signal the group.
     record, finish = tmp_path / "run-sh-record", tmp_path / "run-sh-finish"
@@ -506,7 +518,7 @@ exit 41
 
 def test_the_watchdog_ends_quietly_when_bootstrap_is_killed_alone(fakebin, tmp_path):
     record = tmp_path / "run-sh-record"
-    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, long_run_sh(record), hold=True)
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, long_run_sh(record), leader=LEADER_HOLD)
     try:
         wait_for_run_sh(leader, record, stderr)
         bootstrap = bootstrap_pid(leader)
@@ -584,6 +596,71 @@ done
         ]
         assert recorded(record) == ["started"]
         assert list(tmpdir.iterdir()) == []
+    finally:
+        end_group(leader)
+
+
+def test_no_watchdog_when_sigterm_is_ignored_and_the_run_still_ends(fakebin, tmp_path):
+    # A signal ignored on entry cannot be trapped, so the exit trap could not
+    # stop a watchdog and would wait for it until GitLab's own timeout.
+    record = tmp_path / "run-sh-record"
+    run_sh = f"""\
+record={shlex.quote(str(record))}
+echo ran >>"$record"
+exit 37
+"""
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, run_sh, leader=LEADER_TERM_IGNORED)
+    try:
+        try:
+            status = leader.wait(timeout=START_SECONDS)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"the run still runs {START_SECONDS} s after it started; run.sh recorded "
+                        f"{recorded(record)}; group {leader.pid}: {group_members(leader.pid)}")
+        assert status == 37, stderr.read_text()
+        assert stderr.read_text().splitlines() == [
+            "bootstrap.sh: no watchdog on the job's process group, SIGTERM is ignored; "
+            "a cancelled job will not be stopped by bootstrap.sh"
+        ]
+        assert recorded(record) == ["ran"]
+        assert list(tmpdir.iterdir()) == []
+        assert group_members(leader.pid) == {}
+    finally:
+        end_group(leader)
+
+
+def test_a_download_that_fails_after_the_watchdog_started_leaves_no_process_behind(fakebin, tmp_path):
+    reached, go = tmp_path / "curl-reached", tmp_path / "curl-go"
+    # The download is the first step after the watchdog started. The curl
+    # stand-in writes the pid of its parent, bootstrap.sh's shell, waits until
+    # the test has seen the watchdog, and fails as curl does on an HTTP error,
+    # having written nothing.
+    fakebin.add("curl", f"""\
+if [ "$#" -ge 3 ] && [ "${{!#}}" = {shlex.quote(ARCHIVE_URL)} ]; then
+    printf '%s\\n' "$PPID" >{shlex.quote(str(reached))}
+    tries=0
+    while [ ! -e {shlex.quote(str(go))} ] && [ "$tries" -lt 1200 ]; do
+        sleep 0.05
+        tries=$((tries + 1))
+    done
+    exit 22
+fi
+""")
+    # No archive is served, so no run.sh runs.
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, "exit 0")
+    try:
+        wait_for(lambda: reached.exists() and reached.read_text().endswith("\n"), time.monotonic() + START_SECONDS,
+                 lambda: f"bootstrap.sh did not reach the download:\n{stderr.read_text()}")
+        bootstrap = bootstrap_pid(leader)
+        assert int(reached.read_text()) == bootstrap
+        watchdog_pid(leader, bootstrap)
+        # The private directory is under TMPDIR, so its absence there counts.
+        assert len(list(tmpdir.iterdir())) == 1
+        go.touch()
+        status = leader.wait(timeout=START_SECONDS)
+        assert status == 22, stderr.read_text()
+        assert stderr.read_text() == ""
+        assert list(tmpdir.iterdir()) == []
+        assert group_members(leader.pid) == {}
     finally:
         end_group(leader)
 
