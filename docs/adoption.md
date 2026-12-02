@@ -244,7 +244,8 @@ forked repositories cannot access these protected resources"
 ## What the runner needs
 
 - **Programs**: bash, and on `PATH` curl, tar, gzip, git, mktemp, sha256sum
-  and python3, plus env, mkdir, rm, tr and wc, which the scripts also call.
+  and python3, plus env, mkdir, rm, sleep, tr and wc, which the scripts
+  also call.
   `bootstrap.sh` checks the first seven before it downloads anything and
   names every one that is missing.
 - **Python**: python3 must be Python 3.12 or newer with the `venv` and
@@ -262,10 +263,30 @@ forked repositories cannot access these protected resources"
   execute permission, Python cannot load the compiled modules of the
   installed packages, so every round that gets as far as pr-agent fails.
 - **Clean-up**: `bootstrap.sh` removes that directory on every exit it sees.
-  Whether a job that GitLab cancels (see `interruptible`) leaves it behind
-  on a shell runner has not been checked: the trial had no shell on the
-  runner host. On a shell runner, look in the runner's temporary directory
-  (`TMPDIR`) after a cancelled review.
+  A job that GitLab cancelled (see `interruptible`) left none behind on the
+  first adopting project's shell runner (design, section 7).
+- **A cancel that stops the round** (shell runners). GitLab's Linux package
+  installs the runner with `--user` unless `USE_INIT_USER` is set at
+  install, and a shell runner installed so starts every job through `su`.
+  On a cancel, `su` kills the job's shell and nothing else, so before
+  `bootstrap.sh` watched for this, a cancelled round ran to the end and
+  published its review for the commit a newer push had superseded
+  (design, section 7). `bootstrap.sh` now notices that shell's death and
+  sends SIGTERM to the job's whole process group, pr-agent included,
+  within about 4 seconds of the cancel. It needs `/proc` for that; when it
+  cannot watch, the job log has one line starting
+  `bootstrap.sh: no watchdog` that says why. The runner's owner can let
+  the cancel reach the job directly: a runner installed with `--init-user`
+  instead of `--user` has no `su` in the way, and GitLab's package
+  installs it so when `USE_INIT_USER` is set. The design's section 7 cites
+  the runner's source for both, and the package's post-install script
+  says it installs this mode as the fix for
+  [issue 37000](https://gitlab.com/gitlab-org/gitlab-runner/-/issues/37000).
+  With `--init-user` the runner reads its `config.toml` from that user's
+  home directory unless `--config` is given at install
+  (`commands/service.go` of GitLab Runner v19.6.1, lines 90-96), and the
+  post-install script copies the existing one there the first time
+  (`packaging/root/usr/share/gitlab-runner/post-install`, lines 104-110).
 - **Network**: `raw.githubusercontent.com` (the job's first line),
   `codeload.github.com` (the archive `bootstrap.sh` fetches), the package
   index pip uses (PyPI unless the runner configures another index; PyPI's

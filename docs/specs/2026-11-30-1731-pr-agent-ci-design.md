@@ -7,11 +7,12 @@ independent review (Codex, 2026-11-30). Section 12 lists what changed.
 This document lives in `docs/specs/` of this repository. It was written in
 the tsmulms project and copied here on 2026-12-01. The copy added the
 outcomes of the trial on a tsmulms merge request
-(`docs/trials/2026-12-01-1559-tsmulms.md`) to sections 5.6, 6 and 7, and
-two bullets of 5.6 were corrected here on 2026-12-02; the last two lines of
-section 12 name those changes. The copy also rewords the few references to
-working files that this repository does not hold. The rest is the text as
-it stood in tsmulms.
+(`docs/trials/2026-12-01-1559-tsmulms.md`) to sections 5.6, 6 and 7. Two
+bullets of 5.6 were corrected here on 2026-12-02, and on the same day 5.6
+and 7 recorded what issue #1 of this repository settled and reported; the
+last three lines of section 12 name those changes. The copy also rewords
+the few references to working files that this repository does not hold.
+The rest is the text as it stood in tsmulms.
 
 ## 1. Intent
 
@@ -272,8 +273,9 @@ The instruction file itself always counts as reviewable.
   read-only helper finds that note and reads the commit from it.
 - The reviewed commit is the base only while the merge request's diff base
   is one of its ancestors. A merge of the target branch into the source
-  branch may move the diff base past it; that is unchecked, since the
-  trial's target branch gained no commit and no such merge could be made.
+  branch moves the diff base past it: on a merge request of the first
+  adopting project, GitLab gave the target branch's head as the diff base
+  of the push that carried such a merge (issue #1, section 7).
   Such a merge can keep the source's version of a file the target changed:
   the delta since the reviewed commit then shows no code while the merge
   request's diff does. When the diff base has moved past the reviewed
@@ -281,9 +283,11 @@ The instruction file itself always counts as reviewable.
   next bullet, proven live in the trial (job 49507), does not depend on
   whether the diff base moves. Without a diff base the round is reviewed.
 - A merge commit between the chosen base and the head means the round is
-  reviewed, whatever GitLab reports as the diff base. Whether GitLab moves
-  the diff base after such a merge, and whether the pipeline sees the moved
-  value, is unchecked; git's own history answers without either.
+  reviewed, whatever GitLab reports as the diff base. GitLab does move the
+  diff base after such a merge, and the pipeline sees the moved value: in
+  issue #1 the round that followed the merge logged the target branch's
+  head as its diff base, and this check reviewed it. The check rests on
+  git's own history, not on either.
 - Either base counts only when it is an ancestor of the head in the
   checkout's own history. A shallow clone can hold an old diff base behind
   its cut-off; the merge check cannot see past the cut-off, so such a round
@@ -458,7 +462,7 @@ but its evidence cannot decide).
 | # | Assumption | If it fails | Trial outcome |
 |---|---|---|---|
 | 1 | `/review` posts inline findings with apply buttons on GitLab under the current publishing keys | Tune the GitLab keys in `base.toml` | Settled (row 1) |
-| 2 | A command-line run on GitLab writes the unchanged-diff record, and the record carries the reviewed commit | Carry our own marker note (read and write, about 100 lines) | Settled (row 2). The skip read the record and skipped a Markdown-only push (row "2, skip", settled). Row "2, merge": settled for the merge commit check; whether GitLab moves the diff base after a merge of the target is inconclusive, since the target branch never moved |
+| 2 | A command-line run on GitLab writes the unchanged-diff record, and the record carries the reviewed commit | Carry our own marker note (read and write, about 100 lines) | Settled (row 2). The skip read the record and skipped a Markdown-only push (row "2, skip", settled). Row "2, merge": settled for the merge commit check; whether GitLab moves the diff base after a merge of the target is inconclusive, since the target branch never moved. Issue #1 has since settled it (below) |
 | 3 | Persisted finding state stops a later round from re-raising answered findings, and its authorship check passes with a project token | Carry the continuity digest | Settled (rows 3 and "3, open") |
 | 4 | With every key unusable, pr-agent posts its failure notice and exits non-zero | Stop early in the key chain and fail the job with the log line only | Settled, run with a rejected key (row 4) |
 | 5 | The environment overrides the project file, and a local path works as the external configuration | Deliver `base.toml` settings as environment variables | Settled (row 5) |
@@ -474,7 +478,91 @@ has more layers.
 
 One check could not be run in the trial: cancelling a running job on the
 shell runner and listing its temporary directory afterwards, which needs a
-shell on the runner host. It stays open.
+shell on the runner host.
+
+Issue #1 of this repository (2026-12-02) brings evidence from the first
+adopting project: a self-managed GitLab, the job of `docs/adoption.md` with
+`interruptible: true`, a shell runner (GitLab Runner 19.6.1), and
+pr-agent-ci at commit `5bc82740e414` (pr-agent 0.51.0). It settles both
+facts left open above and reports a defect:
+
+1. **A merge of the target moves the diff base** (row 2). On a merge
+   request whose source branch merged its target branch, GitLab's merge
+   request versions API gave the old fork point as `base_commit_sha` for
+   every push before that merge, and the target branch's head of the time
+   for the push that carried it. The round that followed logged
+   `decide_skip.py: REVIEW: merge commit <hash> is in the history since the diff base <target head> (no reviewed commit)`,
+   so the pipeline saw the moved diff base, and the merge commit check
+   reviewed the round (5.6).
+2. **A cancelled job leaves no download directory on a shell runner** (the
+   check above). A push cancelled a running review during pr-agent's model
+   call. About twenty minutes later the runner host held no `tmp.*`
+   directory in the system's temporary directory (the runner's service has
+   no private one, and its configuration sets no `TMPDIR`) or in any build
+   directory's `.tmp`, no download of pr-agent-ci under the runner user's
+   home directory or in the system's persistent temporary directory, and
+   no running pr-agent.
+3. **A cancelled round ran to the end and published** (a defect). After the
+   runner logged `Session terminated, killing shell... ...killed.`,
+   pr-agent went on: about 25 seconds later it set the review labels,
+   published the review summary and wrote its record, all for the commit
+   the newer push had superseded. Had it finished after the newer round,
+   the merge request would have shown the superseded summary as current,
+   and the record would have named the older commit, which for the skip is
+   the safe direction: the next round compares from further back and
+   reviews more. The cancelled round's model call is spent in full either
+   way.
+
+The cause of item 3, read in the source of GitLab Runner v19.6.1 and of
+util-linux `su` v2.39.3 (the log line is util-linux su's text; the host's
+version was not seen):
+
+- GitLab's Linux package installs the runner's service with `--user`
+  unless `USE_INIT_USER` is set at install
+  (`packaging/root/usr/share/gitlab-runner/post-install`, lines 97-104),
+  which puts `--user` on the runner's command
+  (`commands/service_linux.go`, line 10). With a user set, the shell
+  executor starts each job's script as
+  `su -s /bin/bash <user> -c "bash -l"` (`shells/bash.go`, lines 504-525,
+  with the login shell of `executors/shell/shell.go`, lines 168-171; the
+  user reaches it through `commands/multi.go`, lines 119 and 432,
+  `common/build.go`, line 1762, and `executors/shell/shell.go`, lines
+  31-34).
+- A cancel ends the context of the job's script (`common/build.go`, lines
+  1014-1019), and the shell executor then sends SIGTERM to the process
+  group it started (`executors/shell/shell.go`, lines 124-132;
+  `helpers/process/killer.go`, lines 66-77;
+  `helpers/process/killer_unix.go`, lines 21-33 and 46-52;
+  `helpers/process/job_unix.go`, lines 16-19 and 36-40). That group holds
+  `su` alone, because `su` runs its child, the job's shell, in a session
+  and group of its own (`setsid()`, `login-utils/su-common.c`, lines
+  1217-1218 and 1268-1272).
+- `su` catches that SIGTERM (`su-common.c`, lines 508-518), prints
+  `Session terminated, killing shell...`, sends SIGTERM to the job's shell
+  only, waits 2 seconds, kills it with SIGKILL and prints ` ...killed.`
+  (lines 618-631). The job's shell leads the group its descendants run
+  in, `bootstrap.sh` and pr-agent among them, and nothing signals the rest
+  of that group.
+
+The fix is in `bootstrap.sh`. Before it downloads anything, it starts a
+watchdog that records the job's process group and the start time of the
+group's leader, and checks every 2 seconds that the leader is still that
+process. When the leader is gone, it sends SIGTERM to the whole group,
+pr-agent included, the signal the runner itself sends when no `su` stands
+between them, and `bootstrap.sh`'s exit trap removes the directory. With
+the 2 seconds `su` waits, the round is signalled within about 4 seconds of
+the cancel; a review that publishes within that time still lands. When the
+watchdog cannot read the leader as alive (without `/proc`, or with a
+leader that has already exited), it does not start, and the job log says
+so in one line starting `bootstrap.sh: no watchdog`.
+
+A runner installed with `--init-user` instead of `--user` has no `su` in
+the way: that flag names the user in the service's unit file and adds no
+`--user` to the runner's command (`commands/service.go`, lines 214-217;
+`commands/service_linux.go`, lines 10-11), so the runner's own SIGTERM
+reaches every process of the job. GitLab's package installs it that way
+when `USE_INIT_USER` is set, which its post-install script calls the fix
+for [issue 37000](https://gitlab.com/gitlab-org/gitlab-runner/-/issues/37000).
 
 ## 8. Delivery order
 
@@ -613,3 +701,10 @@ Each line names the review finding it answers.
   CI/CD variables page does not say that a variable with an empty value is
   saved and reaches the job), with `/` still set for the run after the
   record note is deleted. The owner, 2026-12-02.
+- In this repository (2026-12-02), from issue #1: 5.6 and section 7
+  record that a merge of the target moves the diff base and that the
+  pipeline sees the moved value, and section 7 that a cancelled job left
+  no download directory on a shell runner. Section 7 also records that a
+  cancelled round ran to the end and published, its cause in GitLab
+  Runner and `su`, the watchdog `bootstrap.sh` gained against it, and the
+  runner install that avoids `su`. The owner, 2026-12-02.
