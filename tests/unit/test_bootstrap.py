@@ -263,6 +263,10 @@ START_SECONDS = 60
 # How long a check that no signal came waits after the watchdog ended, for a
 # signal it had sent to be acted on.
 SETTLE_SECONDS = 0.5
+# How long a healthy round's run.sh runs on after it started: two poll
+# periods and a second more. The watchdog started before run.sh did, so by
+# then it has found the live leader at least twice.
+HEALTHY_SECONDS = 2 * POLL_SECONDS + 1
 
 # The group leader, a stand-in for the job's shell. It runs bootstrap.sh as a
 # child and waits for it: the command after it keeps bash from replacing
@@ -457,6 +461,45 @@ exit 37
         assert elapsed < POLL_SECONDS / 2, f"the run took {elapsed:.2f} s"
         assert list(tmpdir.iterdir()) == []
         assert stderr.read_text() == ""
+    finally:
+        end_group(leader)
+
+
+def test_a_healthy_round_outlives_two_polls_with_no_signal_and_no_process_left(fakebin, tmp_path):
+    # A real round runs for minutes, so the watchdog finds its live leader at
+    # many polls, and none of them may signal the group.
+    record, finish = tmp_path / "run-sh-record", tmp_path / "run-sh-finish"
+    run_sh = f"""\
+record={shlex.quote(str(record))}
+trap 'echo TERM >>"$record"; exit 143' TERM
+echo started >>"$record"
+tries=0
+while [ ! -e {shlex.quote(str(finish))} ] && [ "$tries" -lt 1200 ]; do
+    sleep 0.05
+    tries=$((tries + 1))
+done
+echo ran >>"$record"
+exit 41
+"""
+    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, run_sh)
+    try:
+        wait_for_run_sh(leader, record, stderr)
+        watchdog = watchdog_pid(leader, bootstrap_pid(leader))
+        started = proc_stat(watchdog)["start"]
+        healthy_until = time.monotonic() + HEALTHY_SECONDS
+        while time.monotonic() < healthy_until:
+            stat = proc_stat(watchdog)
+            if leader.poll() is not None or stat is None or stat["state"] == "Z" or stat["start"] != started:
+                pytest.fail(f"the round or its watchdog {watchdog} ended under a live leader: leader exit "
+                            f"{leader.returncode}, watchdog {stat}, run.sh recorded {recorded(record)}")
+            time.sleep(0.05)
+        finish.touch()
+        status = leader.wait(timeout=START_SECONDS)
+        assert status == 41, stderr.read_text()
+        assert recorded(record) == ["started", "ran"]
+        assert stderr.read_text() == ""
+        assert list(tmpdir.iterdir()) == []
+        assert group_members(leader.pid) == {}
     finally:
         end_group(leader)
 
