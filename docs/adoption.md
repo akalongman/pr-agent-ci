@@ -266,19 +266,27 @@ forked repositories cannot access these protected resources"
   A job that GitLab cancelled (see `interruptible`) left none behind on the
   first adopting project's shell runner (design, section 7).
 - **A cancel that stops the round** (shell runners). GitLab's Linux package
-  installs the runner with `--user` unless `USE_INIT_USER` is set at
-  install, and a shell runner installed so starts every job through `su`.
-  On a cancel, `su` kills the job's shell and nothing else, so before
-  `bootstrap.sh` watched for this, a cancelled round ran to the end and
-  published its review for the commit a newer push had superseded
-  (design, section 7). `bootstrap.sh` now notices that shell's death and
-  sends SIGTERM to the job's whole process group, pr-agent included,
-  within about 4 seconds of the cancel. It needs `/proc` for that; when it
-  cannot watch, the job log has one line starting
-  `bootstrap.sh: no watchdog` that says why. pr-agent sets the review
-  labels before it publishes the summary, so a SIGTERM that lands between
-  the two leaves the superseded round's labels beside the previous summary
-  until the next round that runs a review replaces them. The runner's
+  installs the runner with `--user` unless `USE_INIT_USER` is set, which
+  it must be at install and at every upgrade (see below), and a shell
+  runner installed so starts every job through `su`. On a cancel, `su`
+  kills the job's shell and nothing else, so before `bootstrap.sh` watched
+  for this, a cancelled round ran to the end and published its review for
+  the commit a newer push had superseded (design, section 7).
+  `bootstrap.sh` now notices that shell's death and sends SIGTERM to the
+  job's whole process group, pr-agent included, within about 4 seconds of
+  the cancel. A review that publishes within that time still lands;
+  pr-agent sets the review labels before it publishes the summary, so a
+  SIGTERM that lands between the two leaves the superseded round's labels
+  beside the previous summary until the next round that runs a review
+  replaces them. `bootstrap.sh` needs `/proc` to watch; when it cannot
+  watch, the job log has one line starting `bootstrap.sh: no watchdog`
+  that says why. The `su` behaviour belongs to the runner, not to the
+  review: on such a runner the cancel's signals, the runner's and `su`'s,
+  do not reach the rest of the job's process group, so the command any
+  cancelled job's shell was running, and what that command started, are
+  not stopped by the cancel, and the `--init-user` install below helps
+  every job; this follows from the source the design's section 7 cites,
+  and was seen only for the review. The runner's
   owner can let the cancel reach the job directly: a runner installed with
   `--init-user` instead of `--user` has no `su` in the way, and GitLab's
   package installs it so when `USE_INIT_USER` is set. The design's
@@ -298,6 +306,7 @@ forked repositories cannot access these protected resources"
   lines 81-85, 93-95 and 99-103): an upgrade without it puts `su` back,
   and the service then reads `/etc/gitlab-runner/config.toml`
   (`commands/service.go`, lines 90-96 and 182-186;
+  `commands/config.go`, lines 7-8;
   `commands/config_unix.go`, lines 12-18), not the copy in the user's
   home, which the script copies to `/etc/gitlab-runner` only when that
   directory holds no `config.toml` (`post-install`, lines 65-69). After
