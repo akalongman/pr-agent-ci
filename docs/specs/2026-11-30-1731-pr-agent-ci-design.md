@@ -11,10 +11,11 @@ outcomes of the trial on a tsmulms merge request
 bullets of 5.6 were corrected here on 2026-12-02, and on the same day 5.6
 and 7 recorded what issue #1 of this repository settled and reported. On
 2026-12-03 section 7 named a partial publish a cancel can still leave, and
-said that `USE_INIT_USER` must be set at every upgrade as well as at
-install. The last four lines of section 12 name those changes. The copy
-also rewords the few references to working files that this repository
-does not hold. The rest is the text as it stood in tsmulms.
+said that for an `--init-user` install to last, `USE_INIT_USER` must be
+set at install and at every upgrade. The last four lines of section 12
+name those changes. The copy also rewords the few references to working
+files that this repository does not hold. The rest is the text as it
+stood in tsmulms.
 
 ## 1. Intent
 
@@ -520,10 +521,9 @@ util-linux `su` v2.39.3 (the log line is util-linux su's text; the host's
 version was not seen):
 
 - GitLab's Linux package installs the runner's service with `--user`
-  unless `USE_INIT_USER` is set
-  (`packaging/root/usr/share/gitlab-runner/post-install`, lines 97-103),
-  which it must be at install and at every upgrade (below). That flag puts
-  `--user` on the runner's command
+  unless `USE_INIT_USER` is set at install and again at every upgrade
+  (`packaging/root/usr/share/gitlab-runner/post-install`, lines 97-103;
+  below). That flag puts `--user` on the runner's command
   (`commands/service_linux.go`, line 10). With a user set, the shell
   executor starts each job's script as
   `su -s /bin/bash <user> -c "bash -l"` (`shells/bash.go`, lines 504-525,
@@ -571,11 +571,12 @@ the way: that flag names the user in the service's unit file and adds no
 reaches every process of the job. GitLab's package installs it that way
 when `USE_INIT_USER` is set, which its post-install script calls the fix
 for [issue 37000](https://gitlab.com/gitlab-org/gitlab-runner/-/issues/37000).
-The variable must be set at install and at every upgrade: on Debian and
-Ubuntu that script runs again at every upgrade, the RPM package's hook
-calls it with no condition, and a run without the variable installs the
-service with `--user` again. The item "A cancel that stops the round" of
-`docs/adoption.md` cites the source.
+For an `--init-user` install to last, `USE_INIT_USER` must be set at
+install and at every upgrade: on Debian and Ubuntu that script runs again
+at every upgrade, the RPM package's hook calls it with no condition, and a
+run without the variable installs the service with `--user` again. The
+item "A cancel that stops the round" of `docs/adoption.md` cites the
+source.
 
 ## 8. Delivery order
 
@@ -725,5 +726,5 @@ Each line names the review finding it answers.
   cancel can still leave: pr-agent sets the review labels before it
   publishes the summary, so a SIGTERM between the two leaves the
   superseded round's labels beside the previous summary; it also says that
-  `USE_INIT_USER` must be set at every upgrade as well as at install. The
-  owner, 2026-12-03.
+  for an `--init-user` install to last, `USE_INIT_USER` must be set at
+  install and at every upgrade. The owner, 2026-12-03.

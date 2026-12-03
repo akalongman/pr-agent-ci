@@ -266,8 +266,8 @@ forked repositories cannot access these protected resources"
   A job that GitLab cancelled (see `interruptible`) left none behind on the
   first adopting project's shell runner (design, section 7).
 - **A cancel that stops the round** (shell runners). GitLab's Linux package
-  installs the runner with `--user` unless `USE_INIT_USER` is set, which
-  it must be at install and at every upgrade (see below), and a shell
+  installs the runner with `--user` unless `USE_INIT_USER` is set at
+  install and again at every upgrade (see below), and a shell
   runner installed so starts every job through `su`. On a cancel, `su`
   kills the job's shell and nothing else, so before `bootstrap.sh` watched
   for this, a cancelled round ran to the end and published its review for
