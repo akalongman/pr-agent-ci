@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import time
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -294,6 +295,14 @@ def proc_stat(pid: int) -> dict | None:
     return {"state": fields[0], "ppid": int(fields[1]), "pgrp": int(fields[2]), "start": int(fields[19])}
 
 
+def start_time(pid: int, name: str) -> int:
+    """proc_stat's start time of pid; fails, naming the process as name, when it has no /proc entry."""
+    stat = proc_stat(pid)
+    if stat is None:
+        pytest.fail(f"the {name} {pid} has ended: /proc/{pid}/stat cannot be read for its start time")
+    return stat["start"]
+
+
 def group_members(pgid: int) -> dict[int, dict]:
     """Every process of the process group pgid, zombies included: pid to proc_stat's fields and argv."""
     members = {}
@@ -324,7 +333,7 @@ def recorded(record: Path) -> list[str]:
         return []
 
 
-def wait_for(condition, deadline: float, failure) -> None:
+def wait_for(condition, deadline: float, failure: str | Callable[[], str]) -> None:
     """Polls condition until it holds; fails with failure (a text, or a callable giving one) after deadline.
 
     deadline is a time.monotonic() value.
@@ -497,7 +506,7 @@ exit 41
     try:
         wait_for_run_sh(leader, record, stderr)
         watchdog = watchdog_pid(leader, bootstrap_pid(leader))
-        started = proc_stat(watchdog)["start"]
+        started = start_time(watchdog, "watchdog")
         healthy_until = time.monotonic() + HEALTHY_SECONDS
         while time.monotonic() < healthy_until:
             stat = proc_stat(watchdog)
@@ -518,12 +527,12 @@ exit 41
 
 def test_the_watchdog_ends_quietly_when_bootstrap_is_killed_alone(fakebin, tmp_path):
     record = tmp_path / "run-sh-record"
-    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, long_run_sh(record), leader=LEADER_HOLD)
+    leader, _, stderr = start_leader(fakebin, tmp_path, long_run_sh(record), leader=LEADER_HOLD)
     try:
         wait_for_run_sh(leader, record, stderr)
         bootstrap = bootstrap_pid(leader)
         watchdog = watchdog_pid(leader, bootstrap)
-        started = proc_stat(watchdog)["start"]
+        started = start_time(watchdog, "watchdog")
         os.kill(bootstrap, signal.SIGKILL)
         killed = time.monotonic()
 
@@ -669,7 +678,7 @@ def test_the_watchdog_holds_none_of_the_jobs_streams(fakebin, tmp_path):
     # The runner waits for the end of the job's output, so a watchdog holding
     # it open would hold the job.
     record = tmp_path / "run-sh-record"
-    leader, tmpdir, stderr = start_leader(fakebin, tmp_path, long_run_sh(record))
+    leader, _, stderr = start_leader(fakebin, tmp_path, long_run_sh(record))
     try:
         wait_for_run_sh(leader, record, stderr)
         watchdog = watchdog_pid(leader, bootstrap_pid(leader))
