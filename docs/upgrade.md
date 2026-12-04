@@ -79,6 +79,7 @@ change in the new release shows here and not in a project's pipeline:
 | `test_cli_contract.py` | What the job relies on in pr-agent's code: the command line, the record written under the command name `review`, the `gitlab` extra |
 | `test_record_format.py` | `skip/reviewed_commit.py` reads back a record the installed package writes |
 | `test_extra_instructions.py` | The instruction text, exported with a newline in front, reaches the reviewer's settings unchanged |
+| `test_progress_note.py` | The GitLab provider posts a temporary comment only while `config.publish_output_progress` is on, and the reviewer posts its progress note as a temporary comment, so the key `base.toml` turns off stops that note |
 | `test_network_guard.py` | The guard that refuses every network connection during these tests works |
 
 Run them as the `pinned` job of `.github/workflows/ci.yml` does, once with

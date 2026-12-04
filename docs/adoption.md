@@ -279,12 +279,25 @@ forked repositories cannot access these protected resources"
   the runner learns of a cancel only when it next reports on the job to
   GitLab, with GitLab's default settings up to about 60 seconds later,
   and sooner while someone has the job's log open (design, section 7).
-  What pr-agent publishes before the SIGTERM still lands: its
-  "Preparing review..." note, which no later round removes, or the whole
-  review. pr-agent sets the review labels before it publishes the
-  summary, so a SIGTERM that lands between the two leaves the superseded
-  round's labels beside the previous summary until the next round that
-  runs a review replaces them. `bootstrap.sh` needs `/proc` to watch; when
+  An instance administrator can shorten that wait by lowering
+  `ci_job_trace_update_interval`, though a round that prints nothing, as
+  during pr-agent's model call, is reported on only every 30 seconds, a
+  floor in the runner. What pr-agent publishes before the SIGTERM still
+  lands. A round whose model call ends in that time publishes its review of
+  the commit it read, although a newer push has superseded that commit:
+  pr-agent 0.51.0 does not read the merge request's head again before it
+  publishes the summary. Its record names the commit it reviewed, so the
+  next round compares from there, and the next round that runs a review
+  replaces the summary. pr-agent sets the review labels before it publishes
+  the summary, so a SIGTERM that lands between the two leaves the superseded
+  round's labels beside the previous summary until the next round that runs
+  a review replaces them. `base.toml` turns off pr-agent's "Preparing
+  review..." progress note: pr-agent removes that note only at the end of
+  the run that posted it, so a round the SIGTERM ends would leave it on the
+  merge request, and no later round removes it. A project that turns the
+  note back on (`publish_output_progress = true` under `[config]` in its
+  `.pr_agent.toml`) deletes such a leftover note by hand. `bootstrap.sh`
+  needs `/proc` to watch; when
   it cannot watch, the job log has one line starting
   `bootstrap.sh: no watchdog` that says why. The `su` behaviour belongs to
   the runner, not to the
@@ -429,6 +442,9 @@ a round is decided").
 
 ## Working with the review
 
+- **While a review runs** the merge request shows nothing of it: the
+  pipeline's running review job is the sign. `base.toml` turns pr-agent's
+  progress note off (see "A cancel that stops the round").
 - **Findings** are inline threads by the reviewer account, with a suggested
   change that can be applied from the merge request where the finding has a
   fix (row 1). The review's summary is a resolvable thread as well.
@@ -491,6 +507,13 @@ is reviewed.
 
 A merge request that changes only skipped paths as a whole is never
 reviewed.
+
+A rule in the instruction file about skipped paths is not applied on a push
+that changes only those paths. With `REVIEW_SKIP_PATHS: "openspec/* *.md"`,
+a push that only ticks the last box of a task list under `openspec/` is
+skipped, so a rule that flags a fully ticked task list does not see it. A
+condition a pipeline job can test exactly belongs in such a job, which runs
+on every push.
 
 Patterns are separated by whitespace, so a pattern cannot hold a space.
 Each is matched against the whole path as git lists it from the repository

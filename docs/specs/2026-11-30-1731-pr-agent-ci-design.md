@@ -586,7 +586,15 @@ for up to about 60 seconds before the runner signals `su`. The runner's
 (`helpers/featureflags/flags.go`, lines 191-192), makes that age four
 times the interval (`trace.go`, lines 365-367), so with it on a round that
 prints nothing during its model call would learn of a cancel later still;
-this was read, not run.
+this was read, not run. An instance administrator can lower
+`ci_job_trace_update_interval`, to 3 seconds at the least
+(`app/models/application_setting.rb`, lines 76 and 660-667). That shortens
+the wait only down to the 30-second age above for a round that prints
+nothing, and a review round prints nothing during pr-agent's model call:
+three finished rounds on the second adopting project (2026-12-04) logged no
+line between `Reviewing PR` and the first line of publishing, for 58, 149
+and 319 seconds. So a setting of 30 or lower brings that wait to about 30
+seconds; this too was read, not run.
 
 Seen on the second adopting project (2026-12-04; GitLab 19.6.2, GitLab
 Runner 19.6.1, both settings at their defaults, pr-agent-ci at commit
@@ -603,6 +611,12 @@ run that posted it (`pr_agent/commands/pr_reviewer.py`, lines 910-912 and
 1117-1121) and keeps its handle in that process only
 (`pr_agent/git_providers/gitlab_provider.py`, lines 2183-2186 and
 3000-3011), so a killed run leaves it and no later round removes it.
+
+Since then `base.toml` sets `publish_output_progress = false`, so pr-agent
+posts no progress note (`pr_agent/git_providers/gitlab_provider.py`, lines
+2155-2157) and a killed round leaves none. The note
+`docs/specs/2026-12-04-1834-cancel-gaps-note.md` holds the reasons and the
+two limits left as they are.
 
 A runner installed with `--init-user` instead of `--user` has no `su` in
 the way: that flag names the user in the service's unit file and adds no
@@ -774,3 +788,9 @@ Each line names the review finding it answers.
   job to GitLab, 60 seconds by default) and records a cancelled round of
   the second adopting project that left pr-agent's progress note on the
   merge request. The owner, 2026-12-04.
+- In this repository (2026-12-04), `base.toml` turns pr-agent's progress
+  note off, since a killed round left it on the merge request (section 7),
+  and the adoption guide states two limits that stay: a round whose model
+  call ends before the runner's signal still publishes, and a rule about
+  skipped paths is not applied on a push that changes only those. The owner,
+  2026-12-04.
