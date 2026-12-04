@@ -274,13 +274,20 @@ forked repositories cannot access these protected resources"
   the commit a newer push had superseded (design, section 7).
   `bootstrap.sh` now notices that shell's death and sends SIGTERM to the
   job's whole process group, pr-agent included, within about 4 seconds of
-  the cancel. A review that publishes within that time still lands;
-  pr-agent sets the review labels before it publishes the summary, so a
-  SIGTERM that lands between the two leaves the superseded round's labels
-  beside the previous summary until the next round that runs a review
-  replaces them. `bootstrap.sh` needs `/proc` to watch; when it cannot
-  watch, the job log has one line starting `bootstrap.sh: no watchdog`
-  that says why. The `su` behaviour belongs to the runner, not to the
+  the runner's signal to `su`, which the job log shows as
+  `Session terminated, killing shell...`. That signal is not the cancel:
+  the runner learns of a cancel only when it next reports on the job to
+  GitLab, with GitLab's default settings up to about 60 seconds later,
+  and sooner while someone has the job's log open (design, section 7).
+  What pr-agent publishes before the SIGTERM still lands: its
+  "Preparing review..." note, which no later round removes, or the whole
+  review. pr-agent sets the review labels before it publishes the
+  summary, so a SIGTERM that lands between the two leaves the superseded
+  round's labels beside the previous summary until the next round that
+  runs a review replaces them. `bootstrap.sh` needs `/proc` to watch; when
+  it cannot watch, the job log has one line starting
+  `bootstrap.sh: no watchdog` that says why. The `su` behaviour belongs to
+  the runner, not to the
   review: on such a runner the cancel's signals, the runner's and `su`'s,
   do not reach the rest of the job's process group, so the command any
   cancelled job's shell was running, and what that command started, are

@@ -554,15 +554,55 @@ process. When the leader is gone, it sends SIGTERM to the whole group,
 pr-agent included, the signal the runner itself sends when no `su` stands
 between them, and `bootstrap.sh`'s exit trap removes the directory. With
 the 2 seconds `su` waits, the round is signalled within about 4 seconds of
-the cancel; a review that publishes within that time still lands. pr-agent
-0.51.0 sets the review labels while it prepares the review, before it
-publishes the summary (`set_review_labels` in
+the runner's SIGTERM to `su`; what pr-agent publishes within that time
+still lands. pr-agent 0.51.0 sets the review labels while it prepares the
+review, before it publishes the summary (`set_review_labels` in
 `pr_agent/commands/pr_reviewer.py`), so a SIGTERM that lands between the
 two leaves the superseded round's labels beside the previous summary until
 the next round that runs a review replaces them. When the
 watchdog cannot read the leader as alive (without `/proc`, or with a
 leader that has already exited), it does not start, and the job log says
 so in one line starting `bootstrap.sh: no watchdog`.
+
+Those 4 seconds start when the runner signals `su`, not at the cancel. The
+runner learns that a job was cancelled from the `Job-Status` header of
+GitLab's answer to a log upload or a job update (`lib/api/ci/runner.rb` of
+GitLab v19.6.2, lines 285 and 358; `network/remote_job_state_response.go`
+of GitLab Runner v19.6.1, lines 13, 16 and 39-41). One loop sends both and
+wakes once per interval (`network/trace.go`, `watch` and
+`incrementalUpdate`, lines 440-454 and 279-306): 3 seconds until GitLab
+names another (`common/consts.go`, line 54), then the value of the
+`X-GitLab-Trace-Update-Interval` header of the upload's answer
+(`runner.rb`, line 360), which is the instance setting
+`ci_job_trace_update_interval`, 60 seconds by default, or
+`ci_job_trace_update_interval_when_being_watched`, 3 seconds by default,
+while someone has the job's log open (`lib/gitlab/ci/trace.rb`, lines
+128-134; `app/models/application_setting.rb`, lines 76-79). A wake with no
+new output reports only when the last report is more than 30 seconds old
+(`trace.go`, lines 372-378; `common/consts.go`, line 57), which every
+60-second wake is. So with the default settings a cancelled round runs on
+for up to about 60 seconds before the runner signals `su`. The runner's
+`FF_USE_DYNAMIC_TRACE_FORCE_SEND_INTERVAL`, off by default
+(`helpers/featureflags/flags.go`, lines 191-192), makes that age four
+times the interval (`trace.go`, lines 365-367), so with it on a round that
+prints nothing during its model call would learn of a cancel later still;
+this was read, not run.
+
+Seen on the second adopting project (2026-12-04; GitLab 19.6.2, GitLab
+Runner 19.6.1, both settings at their defaults, pr-agent-ci at commit
+`d4e873dc562b`; job 50272): a push superseded a round about 14 seconds
+after its job started. The job log shows
+`Session terminated, killing shell...` 63 seconds after the job started,
+the runner's second wake, about 50 seconds after the push. By then the
+round had installed pr-agent and started it. About 2.5 seconds after that
+line pr-agent logged `Reviewing PR`, posted its "Preparing review..."
+progress note and began its model call, and 4.5 seconds after the line the
+watchdog's SIGTERM ended the round, before any review. The progress note
+stayed on the merge request: pr-agent 0.51.0 removes it at the end of the
+run that posted it (`pr_agent/commands/pr_reviewer.py`, lines 910-912 and
+1117-1121) and keeps its handle in that process only
+(`pr_agent/git_providers/gitlab_provider.py`, lines 2183-2186 and
+3000-3011), so a killed run leaves it and no later round removes it.
 
 A runner installed with `--init-user` instead of `--user` has no `su` in
 the way: that flag names the user in the service's unit file and adds no
@@ -728,3 +768,9 @@ Each line names the review finding it answers.
   superseded round's labels beside the previous summary; it also says that
   for an `--init-user` install to last, `USE_INIT_USER` must be set at
   install and at every upgrade. The owner, 2026-12-03.
+- In this repository (2026-12-04), section 7 counts the watchdog's 4
+  seconds from the runner's signal to `su`, not from the cancel, names
+  what delays that signal (the interval at which the runner reports on a
+  job to GitLab, 60 seconds by default) and records a cancelled round of
+  the second adopting project that left pr-agent's progress note on the
+  merge request. The owner, 2026-12-04.
