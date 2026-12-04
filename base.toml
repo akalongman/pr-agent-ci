@@ -47,6 +47,11 @@ propagate_command_errors = true
 # successful one. pr-agent writes its reviewed-commit record only with this on,
 # and the job's own skip check reads that record.
 skip_unchanged_diff = true
+# No "Preparing review..." progress note. pr-agent removes that note only at the end
+# of the run that posted it, so a round a cancel kills would leave it on the merge
+# request, and no later round removes it. The pipeline's running job is the sign
+# that a review is under way.
+publish_output_progress = false
 # Append the effective configuration to the published review, so a reader sees
 # which settings produced it. Keys named like key, token, secret or private are
 # never shown.

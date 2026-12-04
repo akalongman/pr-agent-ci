@@ -26,6 +26,7 @@ EXPECTED = {
         "persistent_inline_comments": True,
         "propagate_command_errors": True,
         "skip_unchanged_diff": True,
+        "publish_output_progress": False,
         "output_relevant_configurations": True,
         "skip_keys": ["extra_instructions"],
         "output_run_details": True,
