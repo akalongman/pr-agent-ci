@@ -13,7 +13,10 @@ in each direction, and that with the setting off a comment that is not
 temporary is still posted and a review in chunks gets no progress reporter.
 A release that posts the note by another route, or posts a temporary
 comment with the setting off, shows here and not on a project's merge
-request.
+request. The file also holds that pr-agent does not reserve the key for the
+host (pr_agent/config_security.py, is_repo_host_only_key), which the adoption
+guide's instruction to turn the note back on in a project's .pr_agent.toml
+rests on.
 
 The provider is built without its constructor, which would call GitLab, on a
 stand-in merge request whose notes record what would be posted, so no GitLab
@@ -99,3 +102,9 @@ def test_the_reviewer_posts_its_progress_note_as_a_temporary_comment():
     source = " ".join(inspect.getsource(reviewer.PRReviewer._run_review).split())
     assert 't("review.progress"), is_temporary=True' in source
     assert reviewer.t("review.progress") == PROGRESS_TEXT
+
+
+def test_a_project_may_turn_the_note_back_on():
+    from pr_agent.config_security import is_repo_host_only_key
+    assert is_repo_host_only_key("anthropic", "key") is True
+    assert is_repo_host_only_key("config", "publish_output_progress") is False
