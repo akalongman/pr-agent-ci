@@ -584,7 +584,8 @@ new output reports only when the last report is more than 30 seconds old
 for up to about 60 seconds before the runner signals `su`. The runner's
 `FF_USE_DYNAMIC_TRACE_FORCE_SEND_INTERVAL`, off by default
 (`helpers/featureflags/flags.go`, lines 191-192), makes that age four
-times the interval (`trace.go`, lines 365-367), so with it on a round that
+times the interval, and never under 30 seconds
+(`trace.go`, lines 365-367), so with it on a round that
 prints nothing during its model call would learn of a cancel later still;
 this was read, not run. An instance administrator can lower
 `ci_job_trace_update_interval`, to 3 seconds at the least
@@ -592,9 +593,14 @@ this was read, not run. An instance administrator can lower
 the wait only down to the 30-second age above for a round that prints
 nothing, and a review round prints nothing during pr-agent's model call:
 three finished rounds on the second adopting project (2026-12-04) logged no
-line between `Reviewing PR` and the first line of publishing, for 58, 149
-and 319 seconds. So a setting of 30 or lower brings that wait to about 30
-seconds; this too was read, not run.
+line between the start of pr-agent's model call
+(`Using adaptive thinking ...`) and the first line of publishing, for 58,
+149 and 319 seconds. Since the runner counts each interval from its last
+report (`trace.go`, lines 374, 396 and 440-445), the wait becomes the first
+multiple of the setting that reaches 30 seconds: about 30 seconds for 30,
+15, 10, 6, 5 or 3, 40 for 20, and under 40 for any setting of 10 or lower;
+with the flag on, four times the setting, or 30 to 35 seconds for 7 or
+lower. This too was read, not run.
 
 Seen on the second adopting project (2026-12-04; GitLab 19.6.2, GitLab
 Runner 19.6.1, both settings at their defaults, pr-agent-ci at commit
