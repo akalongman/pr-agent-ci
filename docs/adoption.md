@@ -277,13 +277,15 @@ forked repositories cannot access these protected resources"
   the runner's signal to `su`, which the job log shows as
   `Session terminated, killing shell...`. That signal is not the cancel:
   the runner learns of a cancel only when it next reports on the job to
-  GitLab, with GitLab's default settings up to about 60 seconds later,
-  and sooner while someone has the job's log open (design, section 7).
-  An instance administrator can shorten that wait by lowering
-  `ci_job_trace_update_interval` to 30. A lower value gains nothing for a
-  round that prints nothing, as during pr-agent's model call: the runner
-  reports on such a round only once its last report is more than 30 seconds
-  old (design, section 7). What pr-agent publishes before the SIGTERM still
+  GitLab, with GitLab's and the runner's default settings up to
+  about 60 seconds later, and sooner while someone has the job's log
+  open (design, section 7). An instance administrator can shorten
+  that wait by lowering `ci_job_trace_update_interval` to 30. While
+  the runner's `FF_USE_DYNAMIC_TRACE_FORCE_SEND_INTERVAL` is off,
+  its default, a lower value gains nothing for a round that prints
+  nothing, as during pr-agent's model call: the runner reports on
+  such a round only once its last report is more than 30 seconds old
+  (design, section 7). What pr-agent publishes before the SIGTERM still
   lands. A round whose model call ends in that time publishes its review of
   the commit it read, although a newer push has superseded that commit:
   pr-agent 0.51.0 does not check the merge request's head before it
