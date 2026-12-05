@@ -280,12 +280,13 @@ forked repositories cannot access these protected resources"
   GitLab, with GitLab's default settings up to about 60 seconds later,
   and sooner while someone has the job's log open (design, section 7).
   An instance administrator can shorten that wait by lowering
-  `ci_job_trace_update_interval`, though a round that prints nothing, as
-  during pr-agent's model call, is reported on only every 30 seconds, a
-  floor in the runner. What pr-agent publishes before the SIGTERM still
+  `ci_job_trace_update_interval` to 30. A lower value gains nothing for a
+  round that prints nothing, as during pr-agent's model call: the runner
+  reports on such a round only once its last report is more than 30 seconds
+  old (design, section 7). What pr-agent publishes before the SIGTERM still
   lands. A round whose model call ends in that time publishes its review of
   the commit it read, although a newer push has superseded that commit:
-  pr-agent 0.51.0 does not read the merge request's head again before it
+  pr-agent 0.51.0 does not check the merge request's head before it
   publishes the summary. Its record names the commit it reviewed, so the
   next round compares from there, and the next round that runs a review
   replaces the summary. pr-agent sets the review labels before it publishes
