@@ -19,6 +19,7 @@ EXPECTED = {
         "max_model_tokens": 288000,
         "max_description_tokens": 4000,
         "max_commits_tokens": 2000,
+        "patch_extra_lines_before": 10,
         "enable_claude_adaptive_thinking": True,
         "reasoning_effort": "xhigh",
         "max_output_tokens": 128000,

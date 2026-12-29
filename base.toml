@@ -25,6 +25,10 @@ max_model_tokens = 288000
 # reaches its decisions. Each is a ceiling, not a target: a longer text is clipped.
 max_description_tokens = 4000
 max_commits_tokens = 2000
+# Lines of unchanged code shown above each change, on top of git's own three
+# (upstream default 5). The reviewer judges only what it is shown: at 5 it reported
+# a missing check that sat two lines above the window. pr-agent caps this key at 10.
+patch_extra_lines_before = 10
 # Claude 5 models take adaptive thinking only. reasoning_effort sets its depth, sent
 # as the request's output_config effort (pr-agent's own default is "medium"). Check
 # that it is live in the log: "Using adaptive thinking for model ...".
